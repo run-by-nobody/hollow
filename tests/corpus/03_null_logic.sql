@@ -1,0 +1,64 @@
+CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER, bonus REAL, boss INTEGER)
+INSERT INTO emp VALUES (1, 'Ana', 'eng', 5200, 0.10, NULL)
+INSERT INTO emp VALUES (2, 'Bo', 'eng', 4100, NULL, 1)
+INSERT INTO emp VALUES (3, 'Cy', 'ops', 3900, 0.05, 1)
+INSERT INTO emp VALUES (4, 'Di', 'ops', 3900, 0.20, 3)
+INSERT INTO emp VALUES (5, 'Ed', 'sales', 2800, 0.50, 1)
+INSERT INTO emp VALUES (6, 'Flo', NULL, 3100, NULL, 5)
+INSERT INTO emp VALUES (7, 'Gus', 'sales', NULL, 0.25, 5)
+INSERT INTO emp VALUES (8, 'hal', 'eng', 6100, 0.0, 1)
+-- Hand-written. NULL and three-valued logic.
+SELECT NULL IS NULL
+SELECT NULL IS NOT NULL
+SELECT 1 IS NULL
+SELECT NULL = NULL
+SELECT NULL <> NULL
+SELECT NULL = 1
+SELECT NULL > 1
+SELECT NULL AND 1
+SELECT NULL AND 0
+SELECT NULL OR 1
+SELECT NULL OR 0
+SELECT NOT NULL
+SELECT NULL + 1
+SELECT NULL * 0
+SELECT NULL || 'a'
+SELECT 1 IN (1, NULL)
+SELECT 2 IN (1, NULL)
+SELECT 2 NOT IN (1, NULL)
+SELECT NULL IN (1, 2)
+SELECT NULL BETWEEN 1 AND 2
+SELECT 1 BETWEEN NULL AND 2
+SELECT NULL LIKE '%'
+SELECT coalesce(NULL, 2)
+SELECT coalesce(NULL, NULL)
+SELECT coalesce(NULL, NULL, 'x', 'y')
+SELECT ifnull(NULL, 5)
+SELECT ifnull(3, 5)
+SELECT nullif(1, 1)
+SELECT nullif(1, 2)
+SELECT CASE WHEN NULL THEN 'yes' ELSE 'no' END
+SELECT CASE NULL WHEN NULL THEN 'eq' ELSE 'ne' END
+SELECT name FROM emp WHERE dept IS NULL
+SELECT name FROM emp WHERE dept IS NOT NULL
+SELECT name FROM emp WHERE salary IS NULL
+SELECT name FROM emp WHERE bonus IS NULL
+SELECT name FROM emp WHERE dept = NULL
+SELECT name FROM emp WHERE dept <> 'eng'
+SELECT name FROM emp WHERE NOT (dept = 'eng')
+SELECT name FROM emp WHERE dept = 'eng' OR dept IS NULL
+SELECT name FROM emp WHERE salary > 3000 OR bonus > 0.2
+SELECT name FROM emp WHERE salary > 3000 AND bonus > 0.2
+SELECT name FROM emp WHERE NOT (salary > 3000 AND bonus > 0.2)
+SELECT name FROM emp WHERE bonus NOT IN (0.1, 0.2)
+SELECT name FROM emp WHERE boss IN (1, NULL)
+SELECT name FROM emp WHERE boss NOT IN (1, NULL)
+SELECT name, salary + bonus FROM emp ORDER BY id
+SELECT name, coalesce(dept, 'none') FROM emp ORDER BY id
+SELECT name, salary IS NULL, bonus IS NOT NULL FROM emp ORDER BY id
+SELECT name, dept = 'eng' FROM emp ORDER BY id
+SELECT name FROM emp WHERE salary BETWEEN 3000 AND 4000 OR salary IS NULL
+SELECT name FROM emp WHERE coalesce(salary, 0) < 3000
+SELECT 1 IS 1
+SELECT NULL IS 1
+SELECT 1 IS NOT NULL

@@ -1,0 +1,72 @@
+"""AST nodes. Owner: Ada. Plain classes; the fields are listed in team/INTERFACE.md."""
+
+
+class Node:
+    fields = ()
+
+    def __init__(self, *args, **kw):
+        for name, value in zip(self.fields, args):
+            setattr(self, name, value)
+        for name in self.fields[len(args):]:
+            setattr(self, name, kw.pop(name, None))
+        if kw:
+            raise TypeError('unknown fields: %s' % ', '.join(kw))
+
+    def __repr__(self):
+        return '%s(%s)' % (type(self).__name__,
+                           ', '.join('%s=%r' % (f, getattr(self, f)) for f in self.fields))
+
+    def __eq__(self, other):
+        return type(self) is type(other) and all(
+            getattr(self, f) == getattr(other, f) for f in self.fields)
+
+    __hash__ = None
+
+
+def _node(name, fields):
+    return type(name, (Node,), {'fields': tuple(fields.split())})
+
+
+# statements
+CreateTable = _node('CreateTable', 'name columns if_not_exists pk_columns')
+DropTable = _node('DropTable', 'name if_exists')
+CreateIndex = _node('CreateIndex', 'name table columns unique if_not_exists')   # columns: names
+DropIndex = _node('DropIndex', 'name if_exists')
+Begin = _node('Begin', '')
+Commit = _node('Commit', '')
+Rollback = _node('Rollback', '')
+AlterTable = _node('AlterTable', 'name action arg1 arg2')
+# action: 'ADD' (arg1: ColumnDef), 'RENAME' (arg1: new table name),
+#         'RENAME COLUMN' (arg1: old name, arg2: new name)
+Insert = _node('Insert', 'table columns rows select conflict')
+Update = _node('Update', 'table sets where')
+Delete = _node('Delete', 'table where')
+Select = _node('Select', 'items from_ where group_by having order_by limit offset distinct')
+Compound = _node('Compound', 'op left right order_by limit offset')
+# op: 'UNION', 'UNION ALL', 'INTERSECT', 'EXCEPT'; left: Select or Compound (they chain to the left),
+# right: Select. order_by / limit / offset are set on the outermost Compound only.
+
+ColumnDef = _node('ColumnDef', 'name type primary_key not_null unique default default_sql')
+# default: the parsed expression; default_sql: the same as written, for storage to persist
+SelectItem = _node('SelectItem', 'expr alias text')      # text: the expression as written
+Star = _node('Star', 'table')
+TableRef = _node('TableRef', 'name alias')
+Derived = _node('Derived', 'select alias')               # FROM (SELECT ...) [AS] alias; alias may be None
+Join = _node('Join', 'left right kind on')                # kind: INNER, LEFT, CROSS
+OrderItem = _node('OrderItem', 'expr desc')
+
+# expressions
+Literal = _node('Literal', 'value')
+Column = _node('Column', 'table name')
+Unary = _node('Unary', 'op operand')                      # op: '-', 'NOT'
+Binary = _node('Binary', 'op left right')
+Func = _node('Func', 'name args star distinct')           # name is lower case
+IsNull = _node('IsNull', 'expr negated')
+InList = _node('InList', 'expr items negated')         # items: a list, or a Select for IN (SELECT ...)
+Subquery = _node('Subquery', 'select')                    # (SELECT ...) used as a value
+Exists = _node('Exists', 'select')
+Between = _node('Between', 'expr low high negated')
+Like = _node('Like', 'expr pattern negated')
+Case = _node('Case', 'operand whens else_')               # whens: list of (cond, result)
+Cast = _node('Cast', 'expr type')
+Collate = _node('Collate', 'expr name')                  # expr COLLATE name; name: BINARY, NOCASE, RTRIM

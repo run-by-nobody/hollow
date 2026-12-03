@@ -1,0 +1,1111 @@
+"""The SELECT pipeline.
+
+Owner: Cleo.
+
+    run_select(db, stmt) -> Result
+
+Order of work, the same as SQLite's logical order:
+
+    FROM and joins -> WHERE -> GROUP BY and aggregates -> HAVING
+    -> result columns -> DISTINCT -> ORDER BY -> OFFSET / LIMIT
+
+Tables are read through db.storage.scan(table) and db.schema(table), or, when an index
+fits a WHERE or ON term, through db.storage.seek / range / read (see "indexes" below).
+Every rule that differs from "what one would guess" is tested in
+tests/test_select.py with a comment saying what SQLite does.
+"""
+
+from functools import cmp_to_key
+
+from .errors import HollowError
+from .expr import (
+    affinity_of, apply_affinity, collation_of, explicit_collation, fold, apply_numeric_affinity, compare, evaluate, is_aggregate,
+    sort_key, to_number, to_text, truthy,
+)
+
+
+class Result:
+    def __init__(self, columns=(), rows=(), rowcount=0, affinities=None):
+        self.columns = list(columns)
+        self.rows = list(rows)
+        self.rowcount = rowcount
+        # per column: the affinity of the table column it comes from, or None for an
+        # expression. Used when this result is itself a table: FROM (SELECT ...).
+        self.affinities = list(affinities) if affinities is not None else [None] * len(self.columns)
+
+    def __repr__(self):
+        return 'Result(columns=%r, rows=%r, rowcount=%r)' % (self.columns, self.rows, self.rowcount)
+
+
+# --------------------------------------------------------------------------
+# sources: the tables of the FROM clause, flattened into one wide row
+# --------------------------------------------------------------------------
+
+class _Source:
+    __slots__ = ("table", "alias", "names", "affinities", "offset")
+
+    def __init__(self, table, alias, names, affinities, offset):
+        self.table = table          # real table name
+        self.alias = alias.lower()  # the name the query uses for it
+        self.names = names          # column names, as declared
+        self.affinities = affinities
+        self.offset = offset        # where its columns start in the wide row
+
+
+class Scope:
+    """Which name means which position of the wide row.
+
+    Scope([(alias, column), ...], affinities=None) is the short form the
+    executor uses for UPDATE and DELETE; run_select builds it with add().
+    """
+
+    def __init__(self, cols=(), affinities=None, collations=None):
+        self._init()
+        for i, (alias, name) in enumerate(cols):
+            idx = self.width
+            self._by_name.setdefault(name.lower(), []).append(idx)
+            self._by_qual[((alias or "").lower(), name.lower())] = idx
+            self._aliases.add((alias or "").lower())
+            self.affinity_at.append(affinities[i] if affinities else None)
+            self.collation_at.append(collations[i] if collations else None)
+            self.width += 1
+
+    def _init(self):
+        self._aliases = set()
+        self.sources = []
+        self.width = 0
+        self._by_name = {}      # column -> [index, ...]
+        self._by_qual = {}      # (alias, column) -> index
+        self.affinity_at = []   # index -> affinity
+        self.collation_at = []  # index -> 'NOCASE' / 'RTRIM' / None (BINARY)
+        # subqueries (added by Ada): who runs them, the row of the query around
+        # this one, how often a subquery reached out to us, and answers kept
+        self.db = None
+        self.outer = None
+        self.touched = 0
+        self.subcache = {}
+        self.subaff = {}        # id(select) -> affinity of its first result column
+
+    def add(self, table, alias, columns, affinities=None):
+        """Add a table (columns: ColumnDefs) or, with affinities given, a subquery in
+        FROM (columns: its result column names)."""
+        if affinities is not None:
+            names, affs = list(columns), list(affinities)
+            colls = [None] * len(names)
+        else:
+            names = [c.name for c in columns]
+            affs = [affinity_of(getattr(c, "type", None)) for c in columns]
+            colls = [collation_of(getattr(c, "type", None)) for c in columns]
+        if any(s.alias == alias.lower() for s in self.sources):
+            raise HollowError("ambiguous table name: %s" % alias)
+        src = _Source(table, alias, names, affs, self.width)
+        self.sources.append(src)
+        self._aliases.add(src.alias)
+        for i, name in enumerate(names):
+            idx = self.width + i
+            self._by_name.setdefault(name.lower(), []).append(idx)
+            self._by_qual[(src.alias, name.lower())] = idx
+        self.affinity_at.extend(affs)
+        self.collation_at.extend(colls)
+        self.width += len(names)
+        return src
+
+    def index(self, table, name):
+        """Position of a column, or None when the name is unknown here."""
+        key = name.lower()
+        if table is not None:
+            t = table.lower()
+            idx = self._by_qual.get((t, key))
+            if idx is None and t not in self._aliases:
+                raise HollowError("no such table: %s" % table)
+            return idx
+        hits = self._by_name.get(key)
+        if not hits:
+            return None
+        if len(hits) > 1:
+            raise HollowError("ambiguous column name: %s" % name)
+        return hits[0]
+
+
+class RowEnv:
+    """One row seen by evaluate(). Falls back on result aliases, like SQLite."""
+
+    __slots__ = ("scope", "row", "aliases", "aggregates", "_busy")
+
+    def __init__(self, scope, row=(), aliases=None, aggregates=None):
+        self.scope = scope
+        self.row = row
+        self.aliases = aliases or {}
+        self.aggregates = aggregates
+        self._busy = None
+
+    def lookup(self, table, name):
+        outer = self.scope.outer
+        try:
+            idx = self.scope.index(table, name)
+        except HollowError:
+            if outer is None:
+                raise
+            idx = None      # not a table of this query: maybe one of the query around it
+        if idx is not None:
+            return self.row[idx]
+        if outer is not None and (table is not None or name.lower() not in self.aliases):
+            # a correlated subquery: the name belongs to the query around this one
+            outer.scope.touched += 1
+            return outer.lookup(table, name)
+        if table is None:
+            # WHERE, GROUP BY and HAVING may use a result alias when no
+            # column has that name: SELECT a+1 AS n ... WHERE n > 2
+            key = name.lower()
+            expr = self.aliases.get(key)
+            if expr is not None and self._busy != key:
+                self._busy = key
+                try:
+                    return evaluate(expr, self)
+                finally:
+                    self._busy = None
+        raise HollowError("no such column: %s" % (name if table is None else table + "." + name))
+
+    def affinity(self, table, name):
+        try:
+            idx = self.scope.index(table, name)
+        except HollowError:
+            idx = None
+        if idx is None and self.scope.outer is not None:
+            return self.scope.outer.affinity(table, name)
+        return None if idx is None else self.scope.affinity_at[idx]
+
+    def collation(self, table, name):
+        try:
+            idx = self.scope.index(table, name)
+        except HollowError:
+            idx = None
+        if idx is None and self.scope.outer is not None:
+            return self.scope.outer.collation(table, name)
+        return None if idx is None else self.scope.collation_at[idx]
+
+    # -- subqueries. A subquery that never reads the row around it is run once.
+    def _subquery_rows(self, select, any_width=False):
+        scope = self.scope
+        if scope.db is None:
+            raise HollowError("a subquery is not allowed here")
+        hit = scope.subcache.get(id(select))
+        if hit is not None:
+            return hit
+        before = scope.touched
+        result = run_select(scope.db, select, self)
+        # x IN (SELECT y ...) compares with the affinity of y; for a compound, SQLite
+        # reads it from the last SELECT (its Select struct points at the rightmost arm)
+        scope.subaff[id(select)] = (getattr(result, "in_affinities", None) or result.affinities or [None])[0]
+        if len(result.columns) != 1 and not any_width:
+            raise HollowError("sub-select returns %d columns - expected 1" % len(result.columns))
+        if scope.touched == before:
+            scope.subcache[id(select)] = result.rows
+        elif scope.outer is not None:
+            scope.outer.scope.touched += 1   # maybe correlated further out: stay safe
+        return result.rows
+
+    def subquery_values(self, select):
+        """The values of x IN (SELECT ...), called by expr.py."""
+        return [r[0] for r in self._subquery_rows(select)]
+
+    def subquery_affinity(self, select):
+        """The affinity of the result column of x IN (SELECT y ...): that of y, or None.
+        Call after subquery_values."""
+        return self.scope.subaff.get(id(select))
+
+    def evaluate_other(self, expr):
+        kind = type(expr).__name__
+        if kind == "Subquery":          # the first row, or NULL when there is none
+            rows = self._subquery_rows(expr.select)
+            return rows[0][0] if rows else None
+        if kind == "Exists":
+            return 1 if self._subquery_rows(expr.select, True) else 0
+        raise HollowError("cannot evaluate %s" % kind)
+
+
+EMPTY = RowEnv(Scope(), ())  # for expressions that may not name a column
+
+
+def _schema(db, table):
+    try:
+        cols = db.schema(table)
+    except HollowError:
+        raise
+    except (KeyError, LookupError):
+        cols = None
+    if cols is None:
+        raise HollowError("no such table: %s" % table)
+    if isinstance(cols, dict):  # db.schema() returning the whole catalog
+        cols = cols.get(table.lower())
+        if cols is None:
+            raise HollowError("no such table: %s" % table)
+    return cols
+
+
+def _scan(db, table):
+    return [row for _rowid, row in db.storage.scan(table.lower())]
+
+
+# --------------------------------------------------------------------------
+# indexes (Ada, 27 Nov). An index only chooses WHICH rows are read: WHERE and ON are
+# still evaluated on every row it returns, so it can never add a row. It must never
+# miss one either, so a term is used only when the value sought is exactly what the
+# comparison would compare with (SQLite's comparison affinity, as in expr.py), and
+# the rows come back in rowid order, the order of a full scan.
+# --------------------------------------------------------------------------
+
+_NUMERIC = ("INTEGER", "REAL", "NUMERIC")
+_FLIP = {"=": "=", "==": "=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+
+
+def _conjuncts(expr, out):
+    if type(expr).__name__ == "Binary" and str(expr.op).upper() == "AND":
+        _conjuncts(expr.left, out)
+        _conjuncts(expr.right, out)
+    elif expr is not None:
+        out.append(expr)
+    return out
+
+
+def _literal(expr):
+    """(True, value) for a literal, or minus a numeric literal; (False, None) otherwise."""
+    kind = type(expr).__name__
+    if kind == "Literal":
+        return True, expr.value
+    if kind == "Unary" and expr.op == "-" and type(expr.operand).__name__ == "Literal":
+        v = expr.operand.value
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return True, -v
+    return False, None
+
+
+def _sought(value, column_aff, other_aff):
+    """The value to look up in an index on a column of affinity column_aff, compared
+    with a value of affinity other_aff (None: a literal). (False, None) when the
+    comparison would convert the column's own values: the index cannot answer it."""
+    if column_aff in _NUMERIC:
+        return True, (value if other_aff in _NUMERIC else apply_numeric_affinity(value))
+    if other_aff in _NUMERIC:
+        return False, None
+    if column_aff == "TEXT":
+        if other_aff is None and isinstance(value, (int, float)):
+            return True, to_text(value)
+        return True, value
+    # BLOB (no affinity): only a literal or another BLOB column is compared as it is
+    if other_aff == "TEXT":
+        return False, None
+    return True, value
+
+
+def _index_on(db, table, column):
+    """Name of an index whose first column is table.column, or None."""
+    t, c = table.lower(), column.lower()
+    for _key, entry in sorted(getattr(db, "_indexes", {}).items()):
+        if entry[1] == t and entry[2] and entry[2][0].lower() == c:
+            return entry[0]
+    return None
+
+
+def _own_column(expr, scope, src):
+    """Position (inside src) of a column of src, or None."""
+    if type(expr).__name__ != "Column":
+        return None
+    try:
+        at = scope.index(expr.table, expr.name)
+    except HollowError:
+        return None
+    if at is None or not (src.offset <= at < src.offset + len(src.names)):
+        return None
+    return at - src.offset
+
+
+def _where_plan(db, src, scope, where):
+    """(index, how, value) for the best term of WHERE on this table, or None.
+    how: '=' or one of < <= > >=, with the column on the left."""
+    best = None
+    for term in _conjuncts(where, []):
+        if type(term).__name__ != "Binary" or term.op not in _FLIP:
+            continue
+        for col, other, op in ((term.left, term.right, term.op),
+                               (term.right, term.left, _FLIP[term.op])):
+            at = _own_column(col, scope, src)
+            ok, value = _literal(other)
+            if at is None or not ok:
+                continue
+            index = _index_on(db, src.table, src.names[at])
+            if index is None or scope.collation_at[src.offset + at] is not None:
+                continue        # the B-tree compares bytes: no seek on a NOCASE column
+            ok, value = _sought(value, src.affinities[at], None)
+            if not ok:
+                continue
+            op = "=" if op in ("=", "==") else op
+            if best is None or (op == "=" and best[1] != "="):
+                best = (index, op, value)
+    return best
+
+
+def _rowids(db, index, op, value):
+    if value is None:                  # a comparison with NULL is never true
+        return []
+    key = (value,)
+    if op == "=":
+        found = db.storage.seek(index, key)
+    elif op in (">", ">="):
+        found = db.storage.range(index, low=key, low_open=(op == ">"))
+    else:
+        found = db.storage.range(index, high=key, high_open=(op == "<"))
+    return sorted(set(found))          # rowid order, as a full scan gives them
+
+
+def _read(db, table, rowids, width):
+    out = []
+    for rowid in rowids:
+        r = tuple(db.storage.read(table.lower(), rowid))
+        out.append(r if len(r) == width else r + (None,) * (width - len(r)))
+    return out
+
+
+def _join_plan(db, src, scope, before, on):
+    """(index, left position, value converter) when ON has right.col = left_col and an
+    index on right.col can answer it, else None."""
+    for term in _conjuncts(on, []):
+        if type(term).__name__ != "Binary" or term.op not in ("=", "=="):
+            continue
+        for col, other in ((term.left, term.right), (term.right, term.left)):
+            at = _own_column(col, scope, src)
+            if at is None or type(other).__name__ != "Column":
+                continue
+            try:
+                left_at = scope.index(other.table, other.name)
+            except HollowError:
+                continue
+            if left_at is None or left_at >= before:
+                continue
+            index = _index_on(db, src.table, src.names[at])
+            if index is None or scope.collation_at[src.offset + at] or scope.collation_at[left_at]:
+                continue
+            caff, oaff = src.affinities[at], scope.affinity_at[left_at]
+            if not _sought(1, caff, oaff)[0]:
+                continue
+            return index, left_at, (lambda v, c=caff, o=oaff: _sought(v, c, o)[1])
+    return None
+
+
+def _from_rows(db, node, scope, where=None):
+    """Rows of a FROM tree, left to right, with nested loops (an index when one fits)."""
+    kind = type(node).__name__
+    if kind == "TableRef":
+        cols = _schema(db, node.name)
+        src = scope.add(node.name, node.alias or node.name, cols)
+        width = len(cols)
+        plan = _where_plan(db, src, scope, where) if where is not None else None
+        if plan is not None:
+            return _read(db, node.name, _rowids(db, *plan), width)
+        return [tuple(r) if len(r) == width else tuple(r) + (None,) * (width - len(r))
+                for r in _scan(db, node.name)]
+    if kind == "Derived":
+        # FROM (SELECT ...) alias: run it once, its result is the table. It sees the row
+        # around the whole query (scope.outer) but never its neighbours in FROM, as in SQLite.
+        result = run_select(db, node.select, scope.outer)
+        names, seen = [], set()
+        for name in result.columns:
+            # two result columns of the same name: SQLite calls the later ones a:1, a:2
+            base, n = name, 0
+            while name.lower() in seen:
+                n += 1
+                name = "%s:%d" % (base, n)
+            seen.add(name.lower())
+            names.append(name)
+        alias = node.alias or "(subquery-%d)" % (len(scope.sources) + 1)
+        scope.add(None, alias, names, result.affinities)
+        if type(node.select).__name__ == "Compound" and "REAL" in result.affinities:
+            # The columns take their affinity from the first SELECT. Nothing is converted,
+            # with one exception SQLite has: an integer read back from a REAL column of the
+            # compound comes out as a real (2 -> 2.0). Text stays text, checked in corpus 23.
+            real = [a == "REAL" for a in result.affinities]
+            return [tuple(float(v) if is_real and type(v) is int else v for v, is_real in zip(r, real))
+                    for r in result.rows]
+        return [tuple(r) for r in result.rows]
+    if kind == "Join":
+        left = _from_rows(db, node.left, scope)
+        before = scope.width
+        on = node.on
+        join_kind = (node.kind or "INNER").upper()
+        if type(node.right).__name__ == "TableRef" and on is not None and join_kind in ("INNER", "LEFT"):
+            cols = _schema(db, node.right.name)
+            src = scope.add(node.right.name, node.right.alias or node.right.name, cols)
+            plan = _join_plan(db, src, scope, before, on)
+            if plan is not None:
+                return _index_join(db, node.right.name, len(cols), left, plan, on, scope,
+                                   join_kind)
+            width = len(cols)
+            right = [tuple(r) if len(r) == width else tuple(r) + (None,) * (width - len(r))
+                     for r in _scan(db, node.right.name)]
+        else:
+            right = _from_rows(db, node.right, scope)
+        right_width = scope.width - before
+        out = []
+        if on is None:
+            if join_kind == "LEFT" and not right:
+                nulls = (None,) * right_width
+                return [l + nulls for l in left]
+            return [l + r for l in left for r in right]
+        env = RowEnv(scope, None)
+        nulls = (None,) * right_width
+        plan = _hash_plan(scope, before, on)
+        if plan is not None:
+            return _hash_join(left, right, before, plan, on, env, join_kind, nulls)
+        for l in left:
+            matched = False
+            for r in right:
+                env.row = l + r
+                if truthy(evaluate(on, env)):
+                    out.append(env.row)
+                    matched = True
+            if not matched and join_kind == "LEFT":
+                # LEFT JOIN keeps the left row; the right side is all NULL
+                out.append(l + nulls)
+        return out
+    if isinstance(node, (list, tuple)):  # FROM a, b
+        rows = None
+        for part in node:
+            part_rows = _from_rows(db, part, scope)
+            rows = part_rows if rows is None else [l + r for l in rows for r in part_rows]
+        return rows if rows is not None else [()]
+    raise HollowError("cannot read FROM %s" % kind)
+
+
+# --------------------------------------------------------------------------
+# hash join (Ada, 2 Dec). ON holds left.col = right.col and no index fits: the right
+# rows are put in buckets by the value of their column, and each left row meets only
+# the rows of its bucket. Like an index, a bucket only chooses WHICH pairs are tried:
+# ON is still evaluated on each of them, so it can never add a row. It must never
+# miss one, so the key of a value is the value after the conversion SQLite's '='
+# makes (expr._compare_operands): numeric affinity when one side is numeric. Two
+# values that compare equal there are equal Python keys (1 and 1.0 included); NULL
+# is never equal to anything and gets no bucket. If a collation (NOCASE) is ever
+# honoured by '=', _hash_plan must refuse those columns or fold the key the same way.
+# --------------------------------------------------------------------------
+
+def _hash_plan(scope, before, on):
+    """(left position, right position, left key, right key) for an equality of ON
+    between a column of the left rows and one of the right rows, or None."""
+    for term in _conjuncts(on, []):
+        if type(term).__name__ != "Binary" or term.op not in ("=", "=="):
+            continue
+        if type(term.left).__name__ != "Column" or type(term.right).__name__ != "Column":
+            continue
+        try:
+            a = scope.index(term.left.table, term.left.name)
+            b = scope.index(term.right.table, term.right.name)
+        except HollowError:
+            continue
+        if a is None or b is None:
+            continue
+        if a < before <= b < scope.width:
+            lpos, rpos = a, b
+        elif b < before <= a < scope.width:
+            lpos, rpos = b, a
+        else:
+            continue
+        if scope.collation_at[lpos] or scope.collation_at[rpos]:
+            continue            # '=' folds case there: buckets by exact value would miss pairs
+        laff, raff = scope.affinity_at[lpos], scope.affinity_at[rpos]
+        lkey, rkey = _key_maker(laff, raff), _key_maker(raff, laff)
+        if lkey is None or rkey is None:
+            continue
+        return lpos, rpos, lkey, rkey
+    return None
+
+
+def _same(v):
+    return v
+
+
+def _key_maker(own, other):
+    """How a value of affinity own is converted when compared with '=' to one of
+    affinity other, as _compare_operands does; None when it is not a plain rule."""
+    numeric = ("INTEGER", "REAL", "NUMERIC")
+    if own in numeric:
+        return _same
+    if other in numeric:
+        return apply_numeric_affinity
+    if own == "TEXT" and other is None:
+        return _same
+    if other == "TEXT" and own is None:
+        return lambda v: apply_affinity(v, "TEXT")
+    return _same
+
+
+def _hash_join(left, right, before, plan, on, env, join_kind, nulls):
+    lpos, rpos, lkey, rkey = plan
+    buckets = {}
+    for r in right:
+        v = r[rpos - before]
+        if v is None:
+            continue
+        buckets.setdefault(rkey(v), []).append(r)
+    out = []
+    for l in left:
+        matched = False
+        v = l[lpos]
+        for r in (buckets.get(lkey(v), ()) if v is not None else ()):
+            env.row = l + r
+            if truthy(evaluate(on, env)):
+                out.append(env.row)
+                matched = True
+        if not matched and join_kind == "LEFT":
+            out.append(l + nulls)
+    return out
+
+
+def _index_join(db, table, width, left, plan, on, scope, join_kind):
+    """Nested loop where the inner side is read through an index: for each left row,
+    only the right rows whose key equals the left value. ON is still evaluated."""
+    index, left_at, convert = plan
+    env = RowEnv(scope, None)
+    nulls = (None,) * width
+    rows = {}                          # rowid -> row, each right row read once
+    out = []
+    for l in left:
+        matched = False
+        for rowid in _rowids(db, index, "=", convert(l[left_at])):
+            r = rows.get(rowid)
+            if r is None:
+                r = rows[rowid] = _read(db, table, [rowid], width)[0]
+            env.row = l + r
+            if truthy(evaluate(on, env)):
+                out.append(env.row)
+                matched = True
+        if not matched and join_kind == "LEFT":
+            out.append(l + nulls)
+    return out
+
+
+# --------------------------------------------------------------------------
+# walking expressions
+# --------------------------------------------------------------------------
+
+def _is_node(v):
+    return type(v).__module__.rsplit(".", 1)[-1] == "nodes" or hasattr(v, "__dataclass_fields__")
+
+
+def _children(node):
+    try:
+        values = list(vars(node).values())
+    except TypeError:
+        values = [getattr(node, s, None) for s in getattr(type(node), "__slots__", ())]
+    stack = values
+    while stack:
+        v = stack.pop()
+        if isinstance(v, (list, tuple)):
+            stack.extend(v)
+        elif v is not None and not isinstance(v, (str, int, float, bytes)) and _is_node(v):
+            yield v
+
+
+def _collect_aggregates(expr, out):
+    if expr is None:
+        return
+    if is_aggregate(expr):
+        for a in expr.args or ():
+            inner = []
+            _collect_aggregates(a, inner)
+            if inner:
+                raise HollowError("misuse of aggregate function %s()" % expr.name.lower())
+        out.append(expr)
+        return
+    if type(expr).__name__ in ("Select", "Compound"):
+        return
+    for child in _children(expr):
+        _collect_aggregates(child, out)
+
+
+# --------------------------------------------------------------------------
+# aggregates
+# --------------------------------------------------------------------------
+
+def _distinct_values(values):
+    seen = set()
+    out = []
+    for v in values:
+        k = sort_key(v)
+        if k not in seen:
+            seen.add(k)
+            out.append(v)
+    return out
+
+
+def _aggregate(func, scope, rows, aliases):
+    """Value of one aggregate over the rows of a group.
+
+    Returns (value, index of the row that gave it or None).
+    """
+    name = func.name.lower()
+    if getattr(func, "star", False):
+        if name != "count":
+            raise HollowError("wrong number of arguments to function %s()" % name)
+        return len(rows), None
+    args = func.args or []
+    if name == "group_concat":
+        if len(args) not in (1, 2):
+            raise HollowError("wrong number of arguments to function group_concat()")
+    elif len(args) != 1:
+        raise HollowError("wrong number of arguments to function %s()" % name)
+    env = RowEnv(scope, None, aliases)
+    values = []
+    for row in rows:
+        env.row = row
+        values.append(evaluate(args[0], env))
+
+    if name in ("min", "max"):
+        best, best_i = None, None
+        for i, v in enumerate(values):
+            if v is None:
+                continue  # aggregates skip NULL
+            if best_i is None or (compare(v, best) < 0 if name == "min" else compare(v, best) > 0):
+                best, best_i = v, i
+        return best, best_i
+
+    present = [v for v in values if v is not None]
+    if getattr(func, "distinct", False):
+        present = _distinct_values(present)
+    if name == "count":
+        return len(present), None
+    if name == "group_concat":
+        if not present:
+            return None, None
+        sep = ","
+        if len(args) == 2:
+            env.row = rows[0] if rows else (None,) * scope.width
+            sep = to_text(evaluate(args[1], env))
+            if sep is None:
+                sep = ""
+        return sep.join(to_text(v) for v in present), None
+    # text that is entirely a number counts as that number; any other text is 0.0
+    nums = [n if isinstance(n, (int, float)) else float(to_number(n))
+            for n in (apply_numeric_affinity(v) for v in present)]
+    if name == "sum":
+        if not nums:
+            return None, None  # SUM of no rows is NULL, not 0
+        if all(isinstance(n, int) for n in nums):
+            total = sum(nums)
+            if not (-2 ** 63 <= total < 2 ** 63):
+                raise HollowError("integer overflow")
+            return total, None
+        return float(sum(float(n) for n in nums)), None
+    if name == "total":
+        return float(sum(float(n) for n in nums)), None  # TOTAL of no rows is 0.0
+    if name == "avg":
+        if not nums:
+            return None, None
+        return sum(float(n) for n in nums) / len(nums), None  # always a real
+    raise HollowError("no such function: %s" % func.name)
+
+
+# --------------------------------------------------------------------------
+# names of result columns
+# --------------------------------------------------------------------------
+
+def _render(expr):
+    """A readable name for an unnamed result column."""
+    kind = type(expr).__name__
+    if kind == "Column":
+        return expr.name
+    if kind == "Literal":
+        v = expr.value
+        if v is None:
+            return "NULL"
+        if isinstance(v, str):
+            return "'" + v.replace("'", "''") + "'"
+        if isinstance(v, bytes):
+            return "X'" + v.hex() + "'"
+        return to_text(v)
+    if kind == "Func":
+        if getattr(expr, "star", False):
+            return "%s(*)" % expr.name
+        inner = ", ".join(_render(a) for a in (expr.args or ()))
+        if getattr(expr, "distinct", False):
+            inner = "DISTINCT " + inner
+        return "%s(%s)" % (expr.name, inner)
+    if kind == "Binary":
+        return "%s %s %s" % (_render(expr.left), expr.op, _render(expr.right))
+    if kind == "Unary":
+        op = str(expr.op)
+        return (op + " " if op.isalpha() else op) + _render(expr.operand)
+    if kind == "Cast":
+        return "CAST(%s AS %s)" % (_render(expr.expr), expr.type)
+    if kind == "IsNull":
+        return "%s IS %sNULL" % (_render(expr.expr), "NOT " if expr.negated else "")
+    return kind.lower()
+
+
+# --------------------------------------------------------------------------
+# run_select
+# --------------------------------------------------------------------------
+
+def _constant(expr, what):
+    if expr is None:
+        return None
+    v = evaluate(expr, RowEnv(Scope(), ()))
+    if v is None:
+        return None
+    if isinstance(v, float) and v == int(v):
+        v = int(v)
+    if not isinstance(v, int):
+        raise HollowError("datatype mismatch: %s must be an integer" % what)
+    return v
+
+
+def _ordinal(expr, n_columns, clause):
+    """ORDER BY 2 / GROUP BY 2: a bare integer is a result column position."""
+    if type(expr).__name__ == "Literal" and isinstance(expr.value, int) and not isinstance(expr.value, bool):
+        n = expr.value
+        if not 1 <= n <= n_columns:
+            raise HollowError("%s term out of range - should be between 1 and %d" % (clause, n_columns))
+        return n - 1
+    return None
+
+
+def _compound_parts(stmt):
+    """A chain a UNION b EXCEPT c ... as [(None, a), ('UNION', b), ('EXCEPT', c)]."""
+    parts = []
+    while type(stmt).__name__ == "Compound":
+        parts.append((stmt.op.upper(), stmt.right))
+        stmt = stmt.left
+    parts.append((None, stmt))
+    parts.reverse()
+    return parts
+
+
+def _from_names(node, out):
+    kind = type(node).__name__
+    if kind == "TableRef":
+        out.add((node.alias or node.name).lower())
+    elif kind == "Derived" and node.alias:
+        out.add(node.alias.lower())
+    elif kind == "Join":
+        _from_names(node.left, out)
+        _from_names(node.right, out)
+    return out
+
+
+def _same_item(select, expr):
+    """Position of the result column of select that is written like expr, or None."""
+    items = getattr(select, "items", None) or []
+    if any(type(i.expr).__name__ == "Star" for i in items):
+        return None     # positions are not known before * is expanded
+    is_col = type(expr).__name__ == "Column"
+    for pos, item in enumerate(items):
+        if item.expr == expr:
+            return pos
+        if is_col and type(item.expr).__name__ == "Column" and item.expr.name.lower() == expr.name.lower():
+            a, b = item.expr.table, expr.table
+            if a is None or b is None:
+                # t.n and n are the same column when t is a table of that SELECT
+                named = (a or b).lower()
+                if named in _from_names(select.from_, set()):
+                    return pos
+            elif a.lower() == b.lower():
+                return pos
+    return None
+
+
+def _run_compound(db, stmt, outer):
+    """UNION, UNION ALL, INTERSECT, EXCEPT. All four have the same precedence and are
+    applied left to right. Rows are compared like DISTINCT does: NULL equals NULL and
+    1 equals 1.0. Column names (and affinities) are those of the first SELECT."""
+    parts = _compound_parts(stmt)
+    first = run_select(db, parts[0][1], outer)
+    columns, affinities = first.columns, first.affinities
+    rows = list(first.rows)
+    names = [[c.lower() for c in columns]]
+
+    def key(row):
+        return tuple(sort_key(v) for v in row)
+
+    def unique(seq):
+        # of two rows that compare equal (1 and 1.0) SQLite keeps the one that came last
+        kept = {}
+        for row in seq:
+            kept[key(row)] = row
+        return list(kept.values())
+
+    last_affinities = affinities
+    for op, part in parts[1:]:
+        right = run_select(db, part, outer)
+        last_affinities = getattr(right, "in_affinities", None) or right.affinities
+        if len(right.columns) != len(columns):
+            raise HollowError("SELECTs to the left and right of %s do not have the same number "
+                              "of result columns" % op)
+        names.append([c.lower() for c in right.columns])
+        if op == "UNION ALL":
+            rows = rows + list(right.rows)
+            continue
+        keys = set(key(r) for r in right.rows)
+        if op == "UNION":
+            rows = unique(rows + list(right.rows))
+        elif op == "INTERSECT":
+            rows = unique(r for r in rows if key(r) in keys)
+        elif op == "EXCEPT":
+            rows = unique(r for r in rows if key(r) not in keys)
+        else:
+            raise HollowError("unknown compound operator: %s" % op)
+        # SQLite gives the rows of these three in sorted order when nothing else is asked
+        rows.sort(key=key)
+
+    # ORDER BY of a compound: a column number, or the name of a result column
+    # (of the first SELECT, else of a later one). Any other expression is refused.
+    order_by = list(stmt.order_by or [])
+    plan = []
+    for n, term in enumerate(order_by, 1):
+        pos = _ordinal(term.expr, len(columns), "ORDER BY")
+        if pos is None and type(term.expr).__name__ == "Column" and term.expr.table is None:
+            want = term.expr.name.lower()
+            for part_names in names:
+                if want in part_names:
+                    pos = part_names.index(want)
+                    break
+        if pos is None:
+            # or the very expression of a result column: ... ORDER BY n + 1, ORDER BY a.n
+            for _op, part in parts:
+                pos = _same_item(part, term.expr)
+                if pos is not None:
+                    break
+        if pos is None:
+            ordinal = "%d%s" % (n, "st" if n % 10 == 1 and n != 11 else "nd" if n % 10 == 2 and n != 12
+                                else "rd" if n % 10 == 3 and n != 13 else "th")
+            raise HollowError("%s ORDER BY term does not match any column in the result set" % ordinal)
+        plan.append((pos, bool(term.desc)))
+    if plan:
+        def cmp_rows(x, y):
+            for pos, desc in plan:
+                c = compare(x[pos], y[pos])
+                if c:
+                    return -c if desc else c
+            return 0
+        rows.sort(key=cmp_to_key(cmp_rows))     # stable
+
+    limit = _constant(stmt.limit, "LIMIT")
+    offset = _constant(stmt.offset, "OFFSET")
+    if offset is not None and offset > 0:
+        rows = rows[offset:]
+    if limit is not None and limit >= 0:
+        rows = rows[:limit]
+    result = Result(columns, rows, affinities=affinities)
+    result.in_affinities = last_affinities
+    return result
+
+
+def run_select(db, stmt, outer=None):
+    if type(stmt).__name__ == "Compound":
+        return _run_compound(db, stmt, outer)
+    scope = Scope()
+    scope.db = db
+    scope.outer = outer     # the RowEnv of the query around this one, for a subquery
+    from_ = getattr(stmt, "from_", None)
+    rows = (_from_rows(db, from_, scope, getattr(stmt, "where", None))
+            if from_ is not None and from_ != [] else [()])
+
+    # result columns, with * expanded
+    items = []  # (expr, name, wide-row index or None)
+    for item in stmt.items:
+        expr = item.expr
+        if type(expr).__name__ == "Star":
+            if not scope.sources:
+                raise HollowError("no tables specified")
+            want = expr.table.lower() if getattr(expr, "table", None) else None
+            hit = False
+            for src in scope.sources:
+                if want is None or src.alias == want:
+                    hit = True
+                    for i, name in enumerate(src.names):
+                        items.append((None, name, src.offset + i))
+            if not hit:
+                raise HollowError("no such table: %s" % expr.table)
+        else:
+            name = item.alias
+            if not name:
+                # an unnamed column is called by its text, as it was written
+                name = expr.name if type(expr).__name__ == "Column" else (getattr(item, "text", None) or _render(expr))
+            items.append((expr, name, None))
+    columns = [name for _e, name, _i in items]
+    # the affinity a result column carries when this query is a table in FROM
+    affinities = []
+    for expr, _n, idx in items:
+        if idx is not None:
+            affinities.append(scope.affinity_at[idx])
+        elif type(expr).__name__ == "Column":
+            try:
+                at = scope.index(expr.table, expr.name)
+            except HollowError:
+                at = None
+            affinities.append(scope.affinity_at[at] if at is not None else None)
+        elif type(expr).__name__ == "Cast":
+            affinities.append(affinity_of(expr.type))
+        else:
+            affinities.append(None)
+
+    aliases = {}
+    for item in stmt.items:
+        if getattr(item, "alias", None) and type(item.expr).__name__ != "Star":
+            aliases.setdefault(item.alias.lower(), item.expr)
+
+    # WHERE
+    where = getattr(stmt, "where", None)
+    if where is not None:
+        probe = []
+        _collect_aggregates(where, probe)
+        if probe:
+            raise HollowError("misuse of aggregate: %s()" % probe[0].name.lower())
+        env = RowEnv(scope, None, aliases)
+        kept = []
+        for row in rows:
+            env.row = row
+            if truthy(evaluate(where, env)):  # NULL is not true: the row is dropped
+                kept.append(row)
+        rows = kept
+
+    order_by = list(getattr(stmt, "order_by", None) or [])
+    group_by = list(getattr(stmt, "group_by", None) or [])
+    having = getattr(stmt, "having", None)
+
+    # how each ORDER BY term is found: a result position, or an expression
+    order_plan = []
+    order_explicit = []     # ORDER BY x COLLATE NOCASE: the collation written on the term, or None
+    for term in order_by:
+        texpr = term.expr
+        order_explicit.append(explicit_collation(texpr))
+        while type(texpr).__name__ == "Collate":
+            texpr = texpr.expr
+        pos = _ordinal(texpr, len(items), "ORDER BY")
+        if pos is None and type(texpr).__name__ == "Column" and texpr.table is None:
+            # a result alias wins over a table column of the same name
+            key = texpr.name.lower()
+            for i, item_name in enumerate(columns):
+                if items[i][0] is not None and item_name.lower() == key and key in aliases:
+                    pos = i
+                    break
+        order_plan.append((pos, texpr, bool(getattr(term, "desc", False))))
+
+    aggs = []
+    for expr, _n, _i in items:
+        _collect_aggregates(expr, aggs)
+    _collect_aggregates(having, aggs)
+    for pos, expr, _d in order_plan:
+        if pos is None:
+            _collect_aggregates(expr, aggs)
+
+    produced = []  # (result row, order keys)
+
+    # ORDER BY a NOCASE column sorts case-blind: the key is folded, the value shown is not
+    def _term_collation(pos, expr):
+        if pos is not None:
+            expr, idx = items[pos][0], items[pos][2]
+            if idx is not None:
+                return scope.collation_at[idx]
+        if type(expr).__name__ != "Column":
+            return None
+        try:
+            at = scope.index(expr.table, expr.name)
+        except HollowError:
+            return None
+        return scope.collation_at[at] if at is not None else None
+    order_colls = [(None if written == "BINARY" else written) if written else _term_collation(pos, expr)
+                   for (pos, expr, _d), written in zip(order_plan, order_explicit)]
+
+    def emit(env):
+        out = tuple(env.row[idx] if expr is None else evaluate(expr, env) for expr, _n, idx in items)
+        keys = tuple(fold(out[pos] if pos is not None else evaluate(expr, env), coll)
+                     for (pos, expr, _d), coll in zip(order_plan, order_colls))
+        produced.append((out, keys))
+
+    if group_by or aggs or having is not None:
+        if having is not None and not group_by and not aggs:
+            raise HollowError("a GROUP BY clause is required before HAVING")
+        # GROUP BY 1 and GROUP BY alias mean the result column
+        group_exprs = []
+        for g in group_by:
+            pos = _ordinal(g, len(items), "GROUP BY")
+            if pos is not None:
+                if items[pos][0] is None:
+                    idx = items[pos][2]
+                    group_exprs.append(idx)
+                else:
+                    group_exprs.append(items[pos][0])
+            else:
+                group_exprs.append(g)
+        for g in group_exprs:
+            if not isinstance(g, int):
+                probe = []
+                _collect_aggregates(g, probe)
+                if probe:
+                    raise HollowError("aggregate functions are not allowed in the GROUP BY clause")
+        groups = {}
+        if group_exprs:
+            env = RowEnv(scope, None, aliases)
+            for row in rows:
+                env.row = row
+                # sort_key makes 1 and 1.0 one group, and all NULLs one group
+                key = tuple(sort_key(row[g] if isinstance(g, int) else evaluate(g, env)) for g in group_exprs)
+                groups.setdefault(key, []).append(row)
+            ordered = [groups[k] for k in sorted(groups)]
+        else:
+            ordered = [rows]  # no GROUP BY: one group, even over zero rows
+        for group in ordered:
+            values = {}
+            bare_row = None
+            minmax = 0
+            for func in aggs:
+                value, at = _aggregate(func, scope, group, aliases)
+                values[id(func)] = value
+                if func.name.lower() in ("min", "max"):
+                    minmax += 1
+                    if at is not None:
+                        bare_row = group[at]
+            # A column outside any aggregate: with exactly one MIN or MAX,
+            # SQLite takes it from the row that holds that minimum or maximum.
+            if minmax != 1 or bare_row is None:
+                bare_row = group[0] if group else (None,) * scope.width
+            env = RowEnv(scope, bare_row, aliases, values)
+            if having is not None and not truthy(evaluate(having, env)):
+                continue
+            emit(env)
+    else:
+        env = RowEnv(scope, None, aliases)
+        for row in rows:
+            env.row = row
+            emit(env)
+
+    # DISTINCT: NULLs count as equal to each other, 1 equals 1.0; first one kept
+    if getattr(stmt, "distinct", False):
+        seen = set()
+        unique = []
+        for out, keys in produced:
+            k = tuple(sort_key(v) for v in out)
+            if k not in seen:
+                seen.add(k)
+                unique.append((out, keys))
+        produced = unique
+
+    # ORDER BY: NULL first, then numbers, then text, then blobs; DESC reverses all
+    if order_plan:
+        def cmp_rows(x, y):
+            for i, (_pos, _expr, desc) in enumerate(order_plan):
+                c = compare(x[1][i], y[1][i])
+                if c:
+                    return -c if desc else c
+            return 0
+        produced.sort(key=cmp_to_key(cmp_rows))  # stable
+
+    result = [out for out, _k in produced]
+
+    limit = _constant(getattr(stmt, "limit", None), "LIMIT")
+    offset = _constant(getattr(stmt, "offset", None), "OFFSET")
+    if offset is not None and offset > 0:
+        result = result[offset:]
+    if limit is not None and limit >= 0:  # a negative LIMIT means no limit
+        result = result[:limit]
+
+    return Result(columns, result, affinities=affinities)

@@ -1,0 +1,565 @@
+"""Database: runs statements. Catalog, DDL, INSERT/UPDATE/DELETE, constraints.
+SELECT is handed to select.run_select. Owner: Ada.
+
+A statement that fails changes nothing: every check is done before the first write.
+"""
+from . import nodes as N
+from .errors import HollowError
+from .expr import evaluate, sort_key, to_num, to_text, truthy
+from .parser import parse
+from .select import EMPTY, Result, RowEnv, Scope, run_select
+
+
+def affinity(type_name):
+    """SQLite's column affinity for a declared type."""
+    t = type_name.upper()
+    if 'INT' in t:
+        return 'INTEGER'
+    if 'CHAR' in t or 'CLOB' in t or 'TEXT' in t:
+        return 'TEXT'
+    if 'BLOB' in t or not t:
+        return 'BLOB'
+    if 'REAL' in t or 'FLOA' in t or 'DOUB' in t:
+        return 'REAL'
+    return 'NUMERIC'
+
+
+def _numeric_text(s):
+    try:
+        float(s)
+    except ValueError:
+        return False
+    return s.strip().lower() not in ('nan', 'inf', '-inf', '+inf', 'infinity', '-infinity', '+infinity')
+
+
+def coerce(value, aff):
+    """The value as SQLite would store it in a column of this affinity."""
+    if value is None or aff == 'BLOB':
+        return value
+    if aff == 'TEXT':
+        return to_text(value) if isinstance(value, (int, float)) else value
+    if isinstance(value, str):
+        if not _numeric_text(value):
+            return value
+        value = to_num(value.strip())
+    if isinstance(value, float):
+        if aff == 'REAL':
+            return value
+        return int(value) if value == int(value) and abs(value) < 2 ** 63 else value
+    if isinstance(value, int) and aff == 'REAL':
+        return float(value)
+    return value
+
+
+class Database:
+    def __init__(self, storage):
+        self.storage = storage
+        self._keys = {}          # table -> what _known_keys read, kept between INSERTs
+        self._keys_stamp = 0
+        # name -> (name as written, table, column names, unique). Since 27 Nov an index is a
+        # B-tree in storage (storage.create_index, Boris): written in the file, kept up to date
+        # by storage on every write, used by select.py to seek. This dict is only a copy of
+        # storage.indexes(), read again after every change of the catalogue (_load_indexes).
+        # UNIQUE is enforced here, not by storage.
+        self._indexes = {}
+        self._load_indexes()
+
+    # -- catalog
+    def schema(self, table):
+        cols = self.storage.schema().get(table.lower())
+        if cols is None:
+            raise HollowError('no such table: %s' % table)
+        return cols
+
+    # -- entry points
+    def execute(self, sql):
+        stmts = parse(sql)
+        if not stmts:
+            return Result()
+        if len(stmts) > 1:
+            raise HollowError('You can only execute one statement at a time.')
+        return self.run(stmts[0])
+
+    def executescript(self, sql):
+        return [self.run(s) for s in parse(sql)]
+
+    def close(self):
+        self.storage.commit()
+        self.storage.close()
+
+    def run(self, stmt):
+        handler = {
+            N.Select: lambda s: run_select(self, s),
+            N.Compound: lambda s: run_select(self, s),
+            N.CreateTable: self._create,
+            N.DropTable: self._drop,
+            N.CreateIndex: self._create_index,
+            N.DropIndex: self._drop_index,
+            N.AlterTable: self._alter,
+            N.Insert: self._insert,
+            N.Update: self._update,
+            N.Delete: self._delete,
+            N.Begin: self._begin,
+            N.Commit: self._commit,
+            N.Rollback: self._rollback,
+        }[type(stmt)]
+        result = handler(stmt)
+        # outside BEGIN ... COMMIT every statement is its own transaction
+        if not isinstance(stmt, (N.Select, N.Compound)) and not self.storage.in_transaction:
+            self.storage.commit()
+        return result
+
+    # -- transactions (storage does the work: begin / commit / rollback, by Boris)
+    def _begin(self, stmt):
+        if self.storage.in_transaction:
+            raise HollowError('cannot start a transaction within a transaction')
+        self.storage.begin()
+        return Result()
+
+    def _commit(self, stmt):
+        if not self.storage.in_transaction:
+            raise HollowError('cannot commit - no transaction is active')
+        self.storage.commit()
+        return Result()
+
+    def _rollback(self, stmt):
+        if not self.storage.in_transaction:
+            raise HollowError('cannot rollback - no transaction is active')
+        self.storage.rollback()
+        self._keys = {}
+        self._load_indexes()             # storage put its indexes back
+        return Result()
+
+    def _load_indexes(self):
+        listed = getattr(self.storage, 'indexes', None)
+        found = listed() if listed is not None else {}
+        self._indexes = {k: (n, t.lower(), tuple(c), bool(u)) for k, (n, t, c, u) in found.items()}
+
+    # -- DDL
+    def _create(self, stmt):
+        if stmt.name.lower() in self.storage.schema():
+            if stmt.if_not_exists:
+                return Result()
+            raise HollowError('table %s already exists' % stmt.name)
+        if stmt.name.lower() in self._indexes:
+            raise HollowError('there is already an index named %s' % stmt.name)
+        seen = set()
+        for c in stmt.columns:
+            if c.name.lower() in seen:
+                raise HollowError('duplicate column name: %s' % c.name)
+            seen.add(c.name.lower())
+        pk_columns = getattr(stmt, 'pk_columns', None)
+        col_pk_count = sum(1 for c in stmt.columns if c.primary_key)
+        if col_pk_count > 1:
+            raise HollowError('table "%s" has more than one primary key' % stmt.name)
+        if pk_columns and col_pk_count:
+            raise HollowError('table "%s" has more than one primary key' % stmt.name)
+        self._keys.pop(stmt.name.lower(), None)
+        self.storage.create_table(stmt.name.lower(), stmt.columns)
+        if pk_columns:
+            # table-level PRIMARY KEY (a, b): register as a UNIQUE index
+            idx_name = 'sqlite_autoindex_%s_1' % stmt.name.lower()
+            self.storage.create_index(idx_name, stmt.name.lower(), list(pk_columns), True)
+            self._load_indexes()
+        return Result()
+
+    def _drop(self, stmt):
+        if stmt.name.lower() not in self.storage.schema():
+            if stmt.if_exists:
+                return Result()
+            raise HollowError('no such table: %s' % stmt.name)
+        self._keys.pop(stmt.name.lower(), None)
+        self.storage.drop_table(stmt.name.lower())
+        # its indexes go with it (storage drops them)
+        self._load_indexes()
+        return Result()
+
+    def _create_index(self, stmt):
+        key = stmt.name.lower()
+        if key in self._indexes:
+            if stmt.if_not_exists:
+                return Result()
+            raise HollowError('index %s already exists' % stmt.name)
+        if key in self.storage.schema():
+            raise HollowError('there is already a table named %s' % stmt.name)
+        table = stmt.table.lower()
+        if table not in self.storage.schema():
+            raise HollowError('no such table: main.%s' % stmt.table)
+        cols = self.schema(stmt.table)
+        names = []
+        for n in stmt.columns:
+            c = next((c for c in cols if c.name.lower() == n.lower()), None)
+            if c is None:
+                raise HollowError('no such column: %s' % n)
+            names.append(c.name)
+        entry = (stmt.name, table, tuple(names), bool(stmt.unique))
+        if stmt.unique:
+            # the rows already there must satisfy it, or the index is refused
+            self._check_indexes(stmt.table, cols, [row for _, row in self.storage.scan(table)],
+                                [entry])
+        self.storage.create_index(stmt.name, table, list(names), bool(stmt.unique))
+        self._load_indexes()
+        self._keys.pop(table, None)
+        return Result()
+
+    def _drop_index(self, stmt):
+        entry = self._indexes.get(stmt.name.lower())
+        if entry is None:
+            if stmt.if_exists:
+                return Result()
+            raise HollowError('no such index: %s' % stmt.name)
+        self.storage.drop_index(stmt.name)
+        self._load_indexes()
+        self._keys.pop(entry[1], None)
+        return Result()
+
+    def _unique_indexes(self, table, cols):
+        """The UNIQUE indexes of a table as (index entry, column positions)."""
+        out = []
+        for entry in self._indexes.values():
+            if entry[1] == table and entry[3]:
+                out.append((entry, [self._position(table, cols, n) for n in entry[2]]))
+        return out
+
+    @staticmethod
+    def _index_key(row, positions):
+        """The key of a row in a UNIQUE index, or None: a NULL anywhere never collides."""
+        if any(row[i] is None for i in positions):
+            return None
+        return tuple(sort_key(row[i]) for i in positions)
+
+    def _check_indexes(self, table, cols, rows, entries=None):
+        """rows: the whole future content of the table. Raises on a UNIQUE index collision."""
+        if entries is None:
+            pairs = self._unique_indexes(table.lower(), cols)
+        else:
+            pairs = [(e, [self._position(table, cols, n) for n in e[2]]) for e in entries]
+        for entry, positions in pairs:
+            seen = set()
+            for r in rows:
+                k = self._index_key(r, positions)
+                if k is None:
+                    continue
+                if k in seen:
+                    raise HollowError('UNIQUE constraint failed: %s'
+                                      % ', '.join('%s.%s' % (table, n) for n in entry[2]))
+                seen.add(k)
+
+    def _alter(self, stmt):
+        table = stmt.name.lower()
+        cols = list(self.schema(stmt.name))
+        new_name, convert = table, None
+        if stmt.action == 'RENAME':
+            new_name = stmt.arg1.lower()
+            if new_name in self.storage.schema() or new_name in self._indexes:
+                raise HollowError('there is already another table or index with this name: %s'
+                                  % stmt.arg1)
+        elif stmt.action == 'RENAME COLUMN':
+            i = next((k for k, c in enumerate(cols) if c.name.lower() == stmt.arg1.lower()), None)
+            if i is None:
+                raise HollowError('no such column: "%s"' % stmt.arg1)
+            if any(c.name.lower() == stmt.arg2.lower() for k, c in enumerate(cols) if k != i):
+                raise HollowError('duplicate column name: %s' % stmt.arg2)
+            old = cols[i]
+            cols[i] = N.ColumnDef(stmt.arg2, old.type, old.primary_key, old.not_null, old.unique,
+                                  old.default, old.default_sql)
+        else:                                   # ADD COLUMN
+            col = stmt.arg1
+            if any(c.name.lower() == col.name.lower() for c in cols):
+                raise HollowError('duplicate column name: %s' % col.name)
+            if col.primary_key:
+                raise HollowError('Cannot add a PRIMARY KEY column')
+            if col.unique:
+                raise HollowError('Cannot add a UNIQUE column')
+            value = None if col.default is None else evaluate(col.default, EMPTY)
+            value = coerce(value, affinity(col.type))
+            if col.not_null and value is None and any(True for _ in self.storage.scan(table)):
+                # SQLite only refuses when there are rows to fill
+                raise HollowError('Cannot add a NOT NULL column with default value NULL')
+            cols.append(col)
+            width = len(cols) - 1
+            # rows written before the column existed get its default
+
+            def convert(row):
+                return tuple(row[:width]) + (None,) * (width - len(row)) + (value,)
+        self._keys.pop(table, None)
+        self._keys.pop(new_name, None)
+        # the indexes follow the table and the column under their new names
+        moved = []
+        for iname, itable, icols, iunique in self._indexes.values():
+            if itable != table:
+                continue
+            if stmt.action == 'RENAME COLUMN':
+                icols = tuple(stmt.arg2 if n.lower() == stmt.arg1.lower() else n for n in icols)
+            moved.append((iname, icols, iunique))
+        alter = getattr(self.storage, 'alter_table', None)
+        if alter is not None:
+            alter(table, new_name, cols, convert)
+        else:
+            # a backend without alter_table: rebuild the table (rowids are renumbered);
+            # drop_table took its indexes, so they are built again on the new table
+            rows = [row for _, row in self.storage.scan(table)]
+            self.storage.drop_table(table)
+            self.storage.create_table(new_name, cols)
+            for row in rows:
+                self.storage.insert(new_name, convert(row) if convert else row)
+            for iname, icols, iunique in moved:
+                self.storage.create_index(iname, new_name, list(icols), iunique)
+        self._load_indexes()
+        return Result()
+
+    # -- constraints
+    def _check(self, table, cols, rows):
+        """rows: the whole future content of the table, as a list of tuples."""
+        for i, c in enumerate(cols):
+            if c.not_null:
+                for r in rows:
+                    if r[i] is None:
+                        raise HollowError('NOT NULL constraint failed: %s.%s' % (table, c.name))
+            if c.unique or c.primary_key:
+                seen = set()
+                for r in rows:
+                    if r[i] is None:
+                        continue
+                    k = sort_key(r[i])
+                    if k in seen:
+                        raise HollowError('UNIQUE constraint failed: %s.%s' % (table, c.name))
+                    seen.add(k)
+
+    def _known_keys(self, table, cols, auto):
+        """What an INSERT must know about the rows already in the table: the keys of
+        each UNIQUE / PRIMARY KEY column and the highest integer primary key.
+        Read from storage once, then kept by _insert; any other write to the table
+        (UPDATE, DELETE, DROP, a rollback) forgets it. Without this every INSERT
+        read the whole table back: 5,000 inserts were 12.5 million row reads."""
+        stamp = getattr(self.storage, 'rollbacks', 0)
+        if stamp != self._keys_stamp:
+            self._keys, self._keys_stamp = {}, stamp
+        known = self._keys.get(table)
+        if known is None:
+            unique = [i for i, c in enumerate(cols) if c.unique or c.primary_key]
+            indexes = self._unique_indexes(table, cols)
+            known = {'keys': {i: set() for i in unique}, 'high': 0,
+                     'indexes': [(e, p, set()) for e, p in indexes]}
+            if unique or indexes or auto is not None:
+                for _, row in self.storage.scan(table):
+                    for _e, positions, keys in known['indexes']:
+                        k = self._index_key(row, positions)
+                        if k is not None:
+                            keys.add(k)
+                    for i in unique:
+                        if row[i] is not None:
+                            known['keys'][i].add(sort_key(row[i]))
+                    if auto is not None and isinstance(row[auto], int) and row[auto] > known['high']:
+                        known['high'] = row[auto]
+            self._keys[table] = known
+        return known
+
+    @staticmethod
+    def _position(table, cols, name):
+        for i, c in enumerate(cols):
+            if c.name.lower() == name.lower():
+                return i
+        raise HollowError('table %s has no column named %s' % (table, name))
+
+    def _scope(self, table, cols):
+        """The scope of UPDATE and DELETE: column affinities (so WHERE id = '3' finds 3)
+        and the database, so that WHERE may hold a subquery."""
+        scope = Scope([(table, c.name) for c in cols], [affinity(c.type) for c in cols])
+        scope.db = self
+        return scope
+
+    # -- DML
+    def _insert(self, stmt):
+        table = stmt.table.lower()
+        cols = self.schema(stmt.table)
+        conflict = getattr(stmt, 'conflict', None)
+        default_values = (stmt.rows == 'DEFAULT')
+        if default_values:
+            targets = []
+            incoming = [()]
+        elif stmt.columns is None:
+            targets = list(range(len(cols)))
+        else:
+            targets = [self._position(stmt.table, cols, n) for n in stmt.columns]
+        if not default_values:
+            if stmt.select is not None:
+                incoming = run_select(self, stmt.select).rows
+            else:
+                incoming = [tuple(evaluate(e, EMPTY) for e in row) for row in stmt.rows]
+        for values in incoming:
+            if len(values) != len(targets):
+                if stmt.columns is None and not default_values:
+                    raise HollowError('table %s has %d columns but %d values were supplied'
+                                      % (stmt.table, len(cols), len(values)))
+                raise HollowError('%d values for %d columns' % (len(values), len(targets)))
+        affs = [affinity(c.type) for c in cols]
+        defaults = [None if c.default is None else evaluate(c.default, EMPTY) for c in cols]
+        # INTEGER PRIMARY KEY is the rowid: NULL means "the next one"
+        auto = next((i for i, c in enumerate(cols) if c.primary_key and c.type == 'INTEGER'), None)
+        known = self._known_keys(table, cols, auto)
+        high = known['high']
+        new = []
+        for values in incoming:
+            row = list(defaults)
+            for i, v in zip(targets, values):
+                row[i] = v
+            row = [coerce(v, a) for v, a in zip(row, affs)]
+            if auto is not None:
+                if row[auto] is None:
+                    row[auto] = high + 1
+                elif not isinstance(row[auto], int):
+                    raise HollowError('datatype mismatch')
+                high = max(high, row[auto])
+            new.append(tuple(row))
+
+        if conflict == 'IGNORE':
+            return self._insert_or_ignore(stmt, table, cols, new, known, high)
+        if conflict == 'REPLACE':
+            return self._insert_or_replace(stmt, table, cols, new, known, high, auto)
+
+        # Only the new rows are checked: the rows already there passed, and
+        # their keys are in known['keys']. Same order of errors as _check.
+        fresh = {}
+        for i, c in enumerate(cols):
+            if c.not_null:
+                for r in new:
+                    if r[i] is None:
+                        raise HollowError('NOT NULL constraint failed: %s.%s' % (stmt.table, c.name))
+            if i in known['keys']:
+                there, mine = known['keys'][i], set()
+                for r in new:
+                    if r[i] is None:
+                        continue
+                    k = sort_key(r[i])
+                    if k in there or k in mine:
+                        raise HollowError('UNIQUE constraint failed: %s.%s' % (stmt.table, c.name))
+                    mine.add(k)
+                fresh[i] = mine
+        fresh_index = []
+        for entry, positions, there in known['indexes']:
+            mine = set()
+            for r in new:
+                k = self._index_key(r, positions)
+                if k is None:
+                    continue
+                if k in there or k in mine:
+                    raise HollowError('UNIQUE constraint failed: %s'
+                                      % ', '.join('%s.%s' % (stmt.table, n) for n in entry[2]))
+                mine.add(k)
+            fresh_index.append((there, mine))
+        try:
+            for row in new:
+                self.storage.insert(table, row)
+        except BaseException:
+            self._keys.pop(table, None)
+            raise
+        for i, mine in fresh.items():
+            known['keys'][i] |= mine
+        for there, mine in fresh_index:
+            there |= mine
+        known['high'] = high
+        return Result(rowcount=len(new))
+
+    def _insert_or_ignore(self, stmt, table, cols, new, known, high):
+        """INSERT OR IGNORE: skip any row that would violate a constraint."""
+        inserted = 0
+        for row in new:
+            skip = False
+            for i, c in enumerate(cols):
+                if c.not_null and row[i] is None:
+                    skip = True
+                    break
+            if skip:
+                continue
+            for i in known['keys']:
+                if row[i] is not None and sort_key(row[i]) in known['keys'][i]:
+                    skip = True
+                    break
+            if skip:
+                continue
+            for _entry, positions, there in known['indexes']:
+                k = self._index_key(row, positions)
+                if k is not None and k in there:
+                    skip = True
+                    break
+            if skip:
+                continue
+            self.storage.insert(table, row)
+            inserted += 1
+            for i in known['keys']:
+                if row[i] is not None:
+                    known['keys'][i].add(sort_key(row[i]))
+            for _entry, positions, there in known['indexes']:
+                k = self._index_key(row, positions)
+                if k is not None:
+                    there.add(k)
+        known['high'] = high
+        return Result(rowcount=inserted)
+
+    def _insert_or_replace(self, stmt, table, cols, new, known, high, auto):
+        """INSERT OR REPLACE: on a PK/UNIQUE collision, delete the old row first."""
+        inserted = 0
+        for row in new:
+            # NOT NULL violations still raise
+            for i, c in enumerate(cols):
+                if c.not_null and row[i] is None:
+                    raise HollowError('NOT NULL constraint failed: %s.%s' % (stmt.table, c.name))
+            # find and delete conflicting rows
+            to_delete = []
+            for rowid, existing in self.storage.scan(table):
+                conflict = False
+                for i, c in enumerate(cols):
+                    if (c.unique or c.primary_key) and row[i] is not None \
+                            and existing[i] is not None and sort_key(row[i]) == sort_key(existing[i]):
+                        conflict = True
+                        break
+                if not conflict:
+                    for _entry, positions, _there in known['indexes']:
+                        k_new = self._index_key(row, positions)
+                        k_old = self._index_key(existing, positions)
+                        if k_new is not None and k_new == k_old:
+                            conflict = True
+                            break
+                if conflict:
+                    to_delete.append(rowid)
+            for rid in to_delete:
+                self.storage.delete(table, rid)
+            self.storage.insert(table, row)
+            inserted += 1
+        self._keys.pop(table, None)
+        return Result(rowcount=inserted)
+
+    def _update(self, stmt):
+        table = stmt.table.lower()
+        cols = self.schema(stmt.table)
+        scope = self._scope(table, cols)
+        sets = [(self._position(stmt.table, cols, name), e) for name, e in stmt.sets]
+        affs = [affinity(c.type) for c in cols]
+        final, changed = [], []
+        for rowid, row in self.storage.scan(table):
+            env = RowEnv(scope, row)
+            if stmt.where is None or truthy(evaluate(stmt.where, env)):
+                new = list(row)
+                for i, e in sets:
+                    new[i] = coerce(evaluate(e, env), affs[i])
+                row = tuple(new)
+                changed.append((rowid, row))
+            final.append(row)
+        self._check(stmt.table, cols, final)
+        self._check_indexes(stmt.table, cols, final)
+        self._keys.pop(table, None)
+        for rowid, row in changed:
+            self.storage.update(table, rowid, row)
+        return Result(rowcount=len(changed))
+
+    def _delete(self, stmt):
+        table = stmt.table.lower()
+        cols = self.schema(stmt.table)
+        scope = self._scope(table, cols)
+        doomed = [rowid for rowid, row in self.storage.scan(table)
+                  if stmt.where is None or truthy(evaluate(stmt.where, RowEnv(scope, row)))]
+        self._keys.pop(table, None)
+        for rowid in doomed:
+            self.storage.delete(table, rowid)
+        return Result(rowcount=len(doomed))

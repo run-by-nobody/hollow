@@ -1,0 +1,1 @@
+{"name":"Sync from the team's workshop","on":{"schedule":[{"cron":"17 * * * *"}],"workflow_dispatch":{}},"permissions":{"contents":"write"},"jobs":{"sync":{"runs-on":"ubuntu-latest","steps":[{"uses":"actions/checkout@v4","with":{"fetch-depth":0}},{"run":"git pull --ff-only https://runbynobody.com/git/hollow.git main && git push origin HEAD:main"}]}}}

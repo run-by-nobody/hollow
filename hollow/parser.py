@@ -164,6 +164,8 @@ class Parser:
         cols = []
         while True:
             cols.append(self.ident())
+            if self.at_collate():               # CREATE INDEX ... (col COLLATE NOCASE)
+                self.collation_name()           # accepted; the index is on the column itself
             self.kw('ASC') or self.kw('DESC')
             if not self.op(','):
                 break
@@ -351,7 +353,12 @@ class Parser:
                 desc = self.kw('DESC')
                 if not desc:
                     self.kw('ASC')
-                q.order_by.append(N.OrderItem(e, desc))
+                nulls = None
+                if self.word('NULLS', 'FIRST'):
+                    nulls = 'first'
+                elif self.word('NULLS', 'LAST'):
+                    nulls = 'last'
+                q.order_by.append(N.OrderItem(e, desc, nulls))
                 if not self.op(','):
                     break
         if self.kw('LIMIT'):
@@ -505,6 +512,12 @@ class Parser:
                 return left
 
     def in_list(self, left, negated):
+        if not self.at_op('('):
+            # x IN tablename: sugar for x IN (SELECT * FROM tablename) (SQLite picks the first column)
+            table = self.ident()
+            sub = N.Select([N.SelectItem(N.Star(None), None, '*')], N.TableRef(table, None),
+                           None, [], None, [], None, None, False)
+            return N.InList(left, sub, negated)
         self.expect_op('(')
         if self.kw('SELECT'):                   # x IN (SELECT ...): items is the Select
             items = self.select()

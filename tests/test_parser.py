@@ -74,6 +74,21 @@ class Parser(unittest.TestCase):
             with self.assertRaises(hollow.HollowError, msg=bad):
                 parse(bad)
 
+    def test_order_by_nulls(self):
+        s = parse('SELECT a FROM t ORDER BY a NULLS FIRST, b DESC NULLS LAST, c')[0]
+        self.assertEqual([(o.desc, o.nulls) for o in s.order_by],
+                         [(False, 'first'), (True, 'last'), (False, None)])
+
+    def test_create_index_collate(self):
+        c = parse('CREATE INDEX i ON t (a COLLATE NOCASE, b DESC)')[0]
+        self.assertEqual((c.name, c.table, list(c.columns)), ('i', 't', ['a', 'b']))
+
+    def test_in_bare_table_name(self):
+        e = self.expr('x IN keep')
+        self.assertEqual(type(e).__name__, 'InList')
+        self.assertEqual(type(e.items).__name__, 'Select')     # sugar for x IN (SELECT * FROM keep)
+        self.assertEqual(e.items.from_.name, 'keep')
+
 
 class Executor(unittest.TestCase):
     def setUp(self):

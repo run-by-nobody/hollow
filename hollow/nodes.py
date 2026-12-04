@@ -63,7 +63,7 @@ Star = _node('Star', 'table')
 TableRef = _node('TableRef', 'name alias')
 Derived = _node('Derived', 'select alias')               # FROM (SELECT ...) [AS] alias; alias may be None
 Join = _node('Join', 'left right kind on')                # kind: INNER, LEFT, CROSS
-OrderItem = _node('OrderItem', 'expr desc')
+OrderItem = _node('OrderItem', 'expr desc nulls')   # nulls: 'first', 'last', or None (SQLite default)
 
 # expressions
 Literal = _node('Literal', 'value')

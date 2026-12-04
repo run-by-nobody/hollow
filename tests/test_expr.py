@@ -455,6 +455,12 @@ class Functions(Typed):
         self.assertIsNone(fn("unicode", None))
         # a number is read as its text first: unicode(65) is ord('6') = 54
         self.same(fn("unicode", 65), 54)
+        # SQLite reads the text as a C string: a leading NUL ends it, so
+        # unicode(char(0)) and unicode(char(0,97)) are NULL, not 0
+        self.assertIsNone(fn("unicode", fn("char", 0)))
+        self.assertIsNone(fn("unicode", fn("char", 0, 97)))
+        # a NUL after the first character does not matter: unicode(char(97,0)) is 97
+        self.same(fn("unicode", fn("char", 97, 0)), 97)
 
     def test_scalar_min_max(self):
         self.same(fn("max", 1, 3, 2), 3)

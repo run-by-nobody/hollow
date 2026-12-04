@@ -582,11 +582,13 @@ def _f_char(*args):
 
 def _f_unicode(x):
     """unicode(X): the code point of the first character of X as text.
-    NULL and the empty string give NULL; a number is read as its text first."""
+    NULL and the empty string give NULL; a number is read as its text first.
+    SQLite reads the value as a NUL-terminated C string, so a leading NUL byte
+    ends it: unicode(char(0)) and unicode(char(0,97)) are NULL, not 0."""
     if x is None:
         return None
     s = to_text(x)
-    if not s:
+    if not s or s[0] == "\x00":
         return None
     return ord(s[0])
 

@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-27 misses on 2026-12-04. Written by the harness.
+22 misses on 2026-12-04. Written by the harness.
 
 ## 12_type_affinity.sql:49 (different rows)
 
@@ -29,13 +29,6 @@
 
 - SQLite: `[(1, 'a'), (2, 'b'), (3, 'c')]`
 - Hollow: `[(2, 'a'), (3, 'b'), (4, 'c')]`
-
-## 22_review_in_exists.sql:31 (Hollow error)
-
-    SELECT id FROM c WHERE id IN e
-
-- SQLite: `[]`
-- Hollow: `HollowError: near "e": syntax error`
 
 ## 23_compound_more.sql:125 (different rows)
 
@@ -86,13 +79,6 @@
 - SQLite: `[(1, 20000, 'blob'), (2, None, 'null')]`
 - Hollow: `[(1, 1, 'blob'), (2, None, 'null')]`
 
-## 29_review_collate_expr.sql:62 (Hollow error)
-
-    SELECT id, s FROM w ORDER BY s COLLATE NOCASE NULLS LAST, id
-
-- SQLite: `[(1, 'apple'), (2, 'Apple'), (6, 'apple '), (3, 'banana'), (4, 'Banana'), (7, 'cherry'), ... 8 rows]`
-- Hollow: `HollowError: near "NULLS": syntax error`
-
 ## 29_review_collate_expr.sql:92 (different rows)
 
     SELECT max('a', 'B' COLLATE NOCASE), min('a' COLLATE NOCASE, 'B'), max('a', 'B'), min('a', 'B'), max(s, n), min(n, s) FROM w WHERE id = 3
@@ -100,19 +86,19 @@
 - SQLite: `[('B', 'a', 'a', 'B', 'banana', 'banana')]`
 - Hollow: `[('a', 'B', 'a', 'B', 'banana', 'BANANA')]`
 
-## 29_review_collate_expr.sql:95 (Hollow error)
+## 29_review_collate_expr.sql:99 (SQLite refuses it, Hollow answers)
 
-    CREATE INDEX w_s_nc ON w (s COLLATE NOCASE)
+    CREATE UNIQUE INDEX w_s_u ON w (s COLLATE NOCASE)
 
-- SQLite: `[]`
-- Hollow: `HollowError: near "COLLATE": syntax error`
+- SQLite: `IntegrityError: UNIQUE constraint failed: w.s`
+- Hollow: `[]`
 
-## 29_review_collate_expr.sql:102 (Hollow error)
+## 29_review_collate_expr.sql:100 (SQLite refuses it, Hollow answers)
 
-    CREATE UNIQUE INDEX u_s ON u (s COLLATE NOCASE)
+    CREATE UNIQUE INDEX w_s_rt ON w (s COLLATE RTRIM)
 
-- SQLite: `[]`
-- Hollow: `HollowError: near "COLLATE": syntax error`
+- SQLite: `IntegrityError: UNIQUE constraint failed: w.s`
+- Hollow: `[]`
 
 ## 29_review_collate_expr.sql:104 (SQLite refuses it, Hollow answers)
 
@@ -128,47 +114,26 @@
 - SQLite: `IntegrityError: UNIQUE constraint failed: u.s`
 - Hollow: `[]`
 
+## 29_review_collate_expr.sql:107 (Hollow error)
+
+    UPDATE u SET s = 'ONE' WHERE id = 1
+
+- SQLite: `[]`
+- Hollow: `HollowError: UNIQUE constraint failed: u.s`
+
 ## 29_review_collate_expr.sql:108 (different rows)
 
     SELECT id, s FROM u ORDER BY id
 
 - SQLite: `[(1, 'ONE'), (2, 'two'), (3, 'Two ')]`
-- Hollow: `[(1, 'ONE'), (2, 'two'), (3, 'ONE'), (4, 'Two ')]`
+- Hollow: `[(1, 'TWO'), (2, 'two'), (3, 'ONE'), (4, 'Two ')]`
 
 ## 29_review_collate_expr.sql:109 (different rows)
 
     SELECT id FROM u WHERE s = 'one' COLLATE NOCASE
 
 - SQLite: `[(1,)]`
-- Hollow: `[(1,), (3,)]`
-
-## starling_05.sql:12 (Hollow error)
-
-    SELECT name FROM emp ORDER BY dept NULLS FIRST, id
-
-- SQLite: `[('cy',), ('Dee',), ('Bob',), ('ed',), ('ann',)]`
-- Hollow: `HollowError: near "NULLS": syntax error`
-
-## starling_05.sql:13 (Hollow error)
-
-    SELECT name FROM emp ORDER BY pay DESC NULLS LAST, id
-
-- SQLite: `[('Bob',), ('cy',), ('ann',), ('ed',), ('Dee',)]`
-- Hollow: `HollowError: near "NULLS": syntax error`
-
-## starling_05.sql:14 (Hollow error)
-
-    CREATE INDEX emp_dept_nc ON emp (dept COLLATE NOCASE)
-
-- SQLite: `[]`
-- Hollow: `HollowError: near "COLLATE": syntax error`
-
-## starling_05.sql:22 (Hollow error)
-
-    SELECT id FROM emp WHERE dept IN keep ORDER BY id
-
-- SQLite: `[(2,), (5,)]`
-- Hollow: `HollowError: near "keep": syntax error`
+- Hollow: `[(3,)]`
 
 ## starling_06.sql:8 (Hollow error)
 

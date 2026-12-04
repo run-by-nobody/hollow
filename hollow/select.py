@@ -907,11 +907,19 @@ def _run_compound(db, stmt, outer):
                                 else "rd" if n % 10 == 3 and n != 13 else "th")
             raise HollowError("%s ORDER BY term does not match any column in the result set" % ordinal)
         tcoll = (None if written == "BINARY" else written) if written else colls[pos]
-        plan.append((pos, bool(term.desc), tcoll))
+        plan.append((pos, bool(term.desc), tcoll, getattr(term, "nulls", None)))
     if plan:
         def cmp_rows(x, y):
-            for pos, desc, tcoll in plan:
-                c = compare(fold(x[pos], tcoll), fold(y[pos], tcoll))
+            for pos, desc, tcoll, nulls in plan:
+                xv, yv = fold(x[pos], tcoll), fold(y[pos], tcoll)
+                if xv is None or yv is None:
+                    if xv is None and yv is None:
+                        continue
+                    place = nulls or ('last' if desc else 'first')
+                    if place == 'first':
+                        return -1 if xv is None else 1
+                    return 1 if xv is None else -1
+                c = compare(xv, yv)
                 if c:
                     return -c if desc else c
             return 0
@@ -1021,6 +1029,7 @@ def run_select(db, stmt, outer=None):
                     pos = i
                     break
         order_plan.append((pos, texpr, bool(getattr(term, "desc", False))))
+    order_nulls = [getattr(t, "nulls", None) for t in order_by]   # 'first', 'last', or None
 
     aggs = []
     for expr, _n, _i in items:
@@ -1125,7 +1134,16 @@ def run_select(db, stmt, outer=None):
     if order_plan:
         def cmp_rows(x, y):
             for i, (_pos, _expr, desc) in enumerate(order_plan):
-                c = compare(x[1][i], y[1][i])
+                xv, yv = x[1][i], y[1][i]
+                if xv is None or yv is None:
+                    if xv is None and yv is None:
+                        continue
+                    # NULLS FIRST/LAST is absolute; the default is FIRST for ASC, LAST for DESC
+                    place = order_nulls[i] or ('last' if desc else 'first')
+                    if place == 'first':
+                        return -1 if xv is None else 1
+                    return 1 if xv is None else -1
+                c = compare(xv, yv)
                 if c:
                     return -c if desc else c
             return 0

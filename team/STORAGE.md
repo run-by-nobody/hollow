@@ -9,6 +9,7 @@ All integers are big endian. One database = one file = N pages of 4096 bytes.
     s = HeapStorage("file.db")      # creates the file if it is missing
     # then exactly the surface of team/INTERFACE.md:
     # create_table, drop_table, schema, insert, scan, update, delete, commit, close
+    # transactions: begin, commit, rollback; savepoints: savepoint(name), rollback_to(name), release(name)
 
 `close()` commits. Errors are `StorageError` (a `HollowError` as soon as `hollow/errors.py` exists).
 

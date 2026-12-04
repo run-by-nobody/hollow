@@ -122,7 +122,15 @@ class Parser:
             return N.Commit()
         if self.word('ROLLBACK'):
             self.word('TRANSACTION')
+            if self.word('TO'):
+                self.word('SAVEPOINT')
+                return N.Rollback(self.ident())
             return N.Rollback()
+        if self.word('SAVEPOINT'):
+            return N.Savepoint(self.ident())
+        if self.word('RELEASE'):
+            self.word('SAVEPOINT')
+            return N.Release(self.ident())
         if self.word('ALTER') and self.kw('TABLE'):
             return self.alter_table()
         raise self.error()
@@ -140,6 +148,9 @@ class Parser:
         if self.word('ADD'):
             self.word('COLUMN')
             return N.AlterTable(name, 'ADD', self.column_def())
+        if self.word('DROP'):
+            self.word('COLUMN')
+            return N.AlterTable(name, 'DROP', self.ident())
         raise self.error()
 
     def create_index(self, unique):

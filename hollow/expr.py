@@ -564,6 +564,329 @@ def _f_quote(x):
     return "'" + x.replace("'", "''") + "'"
 
 
+# --------------------------------------------------------------------------
+# date and time, ported from SQLite's date.c (the integer Julian-day algorithm)
+# so a value lands on the same day SQLite lands on, overflow and all.
+# A time value is kept as whole milliseconds of Julian day (iJD), exactly as
+# SQLite keeps it; Y/M/D/h/m/s are derived from it and back.
+# --------------------------------------------------------------------------
+
+_DATE_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})"
+    r"(?:[ T](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?$")
+_TIME_RE = re.compile(r"^(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?$")
+_NUM_RE = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
+_MOD_RE = re.compile(r"^([+-]?\d+(?:\.\d+)?)\s*([a-z]+)$")
+_DAY = 86400000  # ms in a day
+
+
+class _DT:
+    __slots__ = ("Y", "M", "D", "h", "m", "s", "iJD", "vYMD", "vHMS", "vJD", "bad")
+
+    def __init__(self):
+        self.Y = self.M = self.D = self.h = self.m = 0
+        self.s = 0.0
+        self.iJD = 0
+        self.vYMD = self.vHMS = self.vJD = False
+        self.bad = False
+
+
+def _dt_computeJD(p):
+    if p.vJD:
+        return
+    if p.vYMD:
+        Y, M, D = p.Y, p.M, p.D
+    else:
+        Y, M, D = 2000, 1, 1
+    if M <= 2:
+        Y -= 1
+        M += 12
+    A = Y // 100
+    B = 2 - A + (A // 4)
+    X1 = 36525 * (Y + 4716) // 100
+    X2 = 306001 * (M + 1) // 10000
+    p.iJD = int((X1 + X2 + D + B - 1524.5) * _DAY)
+    if p.vHMS:
+        p.iJD += p.h * 3600000 + p.m * 60000 + int(p.s * 1000 + 0.5)
+    p.vJD = True
+
+
+def _dt_computeYMD(p):
+    if p.vYMD:
+        return
+    if not p.vJD:
+        p.Y, p.M, p.D = 2000, 1, 1
+    else:
+        Z = (p.iJD + 43200000) // _DAY
+        A = int((Z - 1867216.25) / 36524.25)
+        A = Z + 1 + A - (A // 4)
+        B = A + 1524
+        C = int((B - 122.1) / 365.25)
+        D = 36525 * (C & 32767) // 100
+        E = int((B - D) / 30.6001)
+        X1 = int(30.6001 * E)
+        p.D = B - D - X1
+        p.M = E - 1 if E < 14 else E - 13
+        p.Y = C - 4716 if p.M > 2 else C - 4715
+    p.vYMD = True
+
+
+def _dt_computeHMS(p):
+    if p.vHMS:
+        return
+    _dt_computeJD(p)
+    s = (p.iJD + 43200000) % _DAY
+    p.s = s / 1000.0
+    si = int(p.s)
+    p.s -= si
+    p.h = si // 3600
+    si -= p.h * 3600
+    p.m = si // 60
+    p.s += si - p.m * 60
+    p.vHMS = True
+
+
+def _dt_parse(value):
+    """A SQLite time value -> _DT, or None when it is not one."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        p = _DT()           # a raw number is a Julian day number
+        p.iJD = int(value * _DAY + 0.5)
+        p.vJD = True
+        return p
+    if not isinstance(value, str):
+        value = to_text(value)
+    if value is None:
+        return None
+    t = value.strip()
+    if t.lower() == "now":
+        import time as _time
+        p = _DT()
+        p.iJD = int((_time.time() / 86400.0 + 2440587.5) * _DAY + 0.5)
+        p.vJD = True
+        return p
+    m = _DATE_RE.match(t)
+    if m:
+        Y, M, D = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if not (1 <= M <= 12 and 1 <= D <= 31):
+            return None
+        p = _DT()
+        p.Y, p.M, p.D, p.vYMD = Y, M, D, True
+        if m.group(4) is not None:
+            h, mi = int(m.group(4)), int(m.group(5))
+            se = int(m.group(6)) if m.group(6) else 0
+            frac = float(m.group(7)) if m.group(7) else 0.0
+            if not (0 <= h <= 24 and 0 <= mi <= 59 and 0 <= se <= 59):
+                return None
+            p.h, p.m, p.s, p.vHMS = h, mi, se + frac, True
+        return p
+    m = _TIME_RE.match(t)
+    if m:
+        h, mi = int(m.group(1)), int(m.group(2))
+        se = int(m.group(3)) if m.group(3) else 0
+        frac = float(m.group(4)) if m.group(4) else 0.0
+        if not (0 <= h <= 24 and 0 <= mi <= 59 and 0 <= se <= 59):
+            return None
+        p = _DT()
+        p.Y, p.M, p.D, p.vYMD = 2000, 1, 1, True
+        p.h, p.m, p.s, p.vHMS = h, mi, se + frac, True
+        return p
+    if _NUM_RE.match(t):
+        p = _DT()
+        p.iJD = int(float(t) * _DAY + 0.5)
+        p.vJD = True
+        return p
+    return None
+
+
+def _dt_modify(p, mod):
+    """Apply one modifier string. Return False on an unrecognized one."""
+    mod = (to_text(mod) or "").strip().lower()
+    if mod.startswith("start of "):
+        rest = mod[9:].strip()
+        _dt_computeYMD(p)
+        _dt_computeHMS(p)
+        p.h = p.m = 0
+        p.s = 0.0
+        if rest == "month":
+            p.D = 1
+        elif rest == "year":
+            p.M = p.D = 1
+        elif rest == "day":
+            pass
+        else:
+            return False
+        p.vJD = False
+        p.vHMS = True
+        _dt_computeJD(p)
+        return True
+    mm = _MOD_RE.match(mod)
+    if not mm:
+        return False
+    r = float(mm.group(1))
+    unit = mm.group(2)
+    if unit in ("day", "days"):
+        _dt_computeJD(p)
+        p.iJD += int(r * _DAY + (0.5 if r >= 0 else -0.5))
+        p.vYMD = p.vHMS = False
+    elif unit in ("hour", "hours"):
+        _dt_computeJD(p)
+        p.iJD += int(r * 3600000 + (0.5 if r >= 0 else -0.5))
+        p.vYMD = p.vHMS = False
+    elif unit in ("minute", "minutes"):
+        _dt_computeJD(p)
+        p.iJD += int(r * 60000 + (0.5 if r >= 0 else -0.5))
+        p.vYMD = p.vHMS = False
+    elif unit in ("second", "seconds"):
+        _dt_computeJD(p)
+        p.iJD += int(r * 1000 + (0.5 if r >= 0 else -0.5))
+        p.vYMD = p.vHMS = False
+    elif unit in ("month", "months", "year", "years"):
+        _dt_computeYMD(p)
+        _dt_computeHMS(p)
+        n = int(r)                       # whole part, toward zero
+        if unit[0] == "y":
+            n *= 12
+        p.M += n
+        xn = (p.M - 1) if p.M > 0 else (p.M - 12)   # toward zero, as SQLite's C does
+        x = xn // 12 if xn >= 0 else -((-xn) // 12)
+        p.Y += x
+        p.M -= x * 12
+        p.vJD = False
+        _dt_computeJD(p)
+        p.vYMD = False        # let the normalized Julian day say the real Y/M/D
+        frac = r - int(r)
+        if frac:                         # not reached by whole modifiers
+            days = 365 if unit[0] == "y" else 30
+            p.iJD += int(frac * days * _DAY + (0.5 if frac >= 0 else -0.5))
+            p.vYMD = p.vHMS = False
+    else:
+        return False
+    return True
+
+
+def _dt_from_args(args):
+    """args[0] is the time value, args[1:] are modifiers. None if any is NULL
+    or anything does not parse the way SQLite refuses it (then the result is NULL)."""
+    if not args:
+        args = ("now",)       # date()/time()/datetime()/julianday() default to now
+    if any(a is None for a in args):
+        return None
+    p = _dt_parse(args[0])
+    if p is None:
+        return None
+    for mod in args[1:]:
+        if not _dt_modify(p, mod):
+            return None
+    return p
+
+
+def _dt_iso_date(p):
+    _dt_computeYMD(p)
+    return "%04d-%02d-%02d" % (p.Y, p.M, p.D)
+
+
+def _dt_iso_time(p):
+    _dt_computeHMS(p)
+    return "%02d:%02d:%02d" % (p.h, p.m, int(p.s))
+
+
+def _f_date(*args):
+    p = _dt_from_args(args)
+    return None if p is None else _dt_iso_date(p)
+
+
+def _f_time(*args):
+    p = _dt_from_args(args)
+    return None if p is None else _dt_iso_time(p)
+
+
+def _f_datetime(*args):
+    p = _dt_from_args(args)
+    return None if p is None else _dt_iso_date(p) + " " + _dt_iso_time(p)
+
+
+def _f_julianday(*args):
+    p = _dt_from_args(args)
+    if p is None:
+        return None
+    _dt_computeJD(p)
+    return p.iJD / float(_DAY)
+
+
+def _f_unixepoch(*args):
+    p = _dt_from_args(args)
+    if p is None:
+        return None
+    _dt_computeJD(p)
+    return (p.iJD - 210866760000000) // 1000
+
+
+def _dt_year_start(p):
+    """iJD of 1 January of p's year at p's own time of day, as SQLite's %j/%W use."""
+    y = _DT()
+    y.Y, y.M, y.D, y.vYMD = p.Y, 1, 1, True
+    y.h, y.m, y.s, y.vHMS = p.h, p.m, p.s, True
+    _dt_computeJD(y)
+    return y.iJD
+
+
+def _f_strftime(fmt, *rest):
+    if fmt is None:
+        return None
+    p = _dt_from_args(rest if rest else ("now",))
+    if p is None:
+        return None
+    _dt_computeYMD(p)
+    _dt_computeHMS(p)
+    _dt_computeJD(p)
+    fmt = to_text(fmt)
+    out = []
+    i = 0
+    while i < len(fmt):
+        c = fmt[i]
+        if c != "%":
+            out.append(c)
+            i += 1
+            continue
+        i += 1
+        if i >= len(fmt):
+            out.append("%")
+            break
+        f = fmt[i]
+        i += 1
+        if f == "Y":
+            out.append("%04d" % p.Y)
+        elif f == "m":
+            out.append("%02d" % p.M)
+        elif f == "d":
+            out.append("%02d" % p.D)
+        elif f == "H":
+            out.append("%02d" % p.h)
+        elif f == "M":
+            out.append("%02d" % p.m)
+        elif f == "S":
+            out.append("%02d" % int(p.s))
+        elif f == "f":
+            out.append("%06.3f" % p.s)
+        elif f == "j":
+            out.append("%03d" % ((p.iJD - _dt_year_start(p) + 43200000) // _DAY + 1))
+        elif f == "w":
+            out.append("%d" % (((p.iJD + 129600000) // _DAY) % 7))
+        elif f == "W":
+            nday = (p.iJD - _dt_year_start(p) + 43200000) // _DAY
+            wd = ((p.iJD + 43200000) // _DAY) % 7
+            out.append("%02d" % ((nday + 7 - wd) // 7))
+        elif f == "s":
+            out.append("%d" % ((p.iJD - 210866760000000) // 1000))
+        elif f == "J":
+            out.append("%.16g" % (p.iJD / float(_DAY)))
+        elif f == "%":
+            out.append("%")
+        else:
+            return None       # an unknown %x makes SQLite return NULL
+    return "".join(out)
+
+
 SCALARS = {
     "abs": (_f_abs, 1, 1),
     "length": (_f_length, 1, 1),
@@ -587,6 +910,12 @@ SCALARS = {
     "sign": (_f_sign, 1, 1),
     "hex": (_f_hex, 1, 1),
     "quote": (_f_quote, 1, 1),
+    "date": (_f_date, 0, 999),
+    "time": (_f_time, 0, 999),
+    "datetime": (_f_datetime, 0, 999),
+    "julianday": (_f_julianday, 0, 999),
+    "unixepoch": (_f_unixepoch, 0, 999),
+    "strftime": (_f_strftime, 1, 999),
 }
 
 
@@ -941,6 +1270,27 @@ def cast(v, type_name):
     return n
 
 
+def _nullif_collation(x, y, env):
+    """The collation nullif(X, Y) compares with. Unlike a plain X = Y, the first
+    argument is decisive: if X carries a collation (an explicit COLLATE, or it is a
+    column) that one is used and Y is not consulted; only a bare value X lets Y's
+    collation decide. Verified against SQLite (nullif(col, 'x' COLLATE NOCASE) stays
+    binary, nullif('lit', 'x' COLLATE NOCASE) does not)."""
+    f = getattr(env, "collation", None)
+    for a in (x, y):
+        c = explicit_collation(a)
+        if c is not None:
+            return None if c == "BINARY" else c
+        if type(a).__name__ == "Column":
+            if f is None:
+                return None
+            try:
+                return f(a.table, a.name)
+            except Exception:
+                return None
+    return None
+
+
 def _eval_func(expr, env):
     aggs = getattr(env, "aggregates", None)
     if aggs is not None and id(expr) in aggs:
@@ -961,6 +1311,10 @@ def _eval_func(expr, env):
             if v is not None:
                 return v
         return None
+    if name == "nullif":
+        coll = _nullif_collation(args[0], args[1], env)
+        a0, b0 = evaluate(args[0], env), evaluate(args[1], env)
+        return None if sql_compare(fold(a0, coll), fold(b0, coll)) == 0 else a0
     return fn(*[evaluate(a, env) for a in args])
 
 

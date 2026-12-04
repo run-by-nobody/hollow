@@ -46,7 +46,12 @@ def norm(rows):
 
 
 def sqlite_states(statements):
-    """states[i] = every table after the first i statements, as SQLite has it."""
+    """states[i] = every table after the first i statements, as SQLite shows them (a SELECT
+    inside an open transaction sees its own uncommitted rows). durable[i] = what a crash would
+    leave on disk after statement i: the same, except that a statement run inside an explicit
+    BEGIN..COMMIT (or a SAVEPOINT that opened one) has not reached the disk, so its durable
+    state is still the one from before the transaction. A torn commit lands on durable[i-1]
+    (the whole transaction undone) or durable[i] (it went through), never on the mid-tx view."""
     con = sqlite3.connect(':memory:', isolation_level=None)
 
     def snap():
@@ -54,14 +59,17 @@ def sqlite_states(statements):
         return {n: norm(con.execute('SELECT * FROM "%s"' % n).fetchall()) for n in names}
 
     states = [snap()]
+    durable = [snap()]
     for _, sql in statements:
         try:
             con.execute(sql).fetchall()
         except sqlite3.Error:
             pass                                 # refused: the state does not move
-        states.append(snap())
+        s = snap()
+        states.append(s)
+        durable.append(durable[-1] if con.in_transaction else s)
     con.close()
-    return states
+    return states, durable
 
 
 def hollow_state(path):
@@ -104,7 +112,7 @@ def run_until_cut(path, statements, disk):
 class CutDuringOutsideCorpus(unittest.TestCase):
     def sweep(self, fn, **cut):
         statements = harness.read_statements(os.path.join(CORPUS, fn))
-        states = sqlite_states(statements)
+        states, durable = sqlite_states(statements)
         tmp = tempfile.mkdtemp(prefix='hollow_cut_')
         try:
             clean = os.path.join(tmp, 'clean.db')
@@ -128,7 +136,7 @@ class CutDuringOutsideCorpus(unittest.TestCase):
                     i, _ = run_until_cut(path, statements, disk)
                 self.assertIsNotNone(i, 'cut %d of %d never fell' % (k, total))
                 kind, got = hollow_state(path) if os.path.exists(path) else ('ok', {})
-                before, after = states[max(i - 1, 0)], states[i]
+                before, after = durable[max(i - 1, 0)], durable[i]
                 if kind == 'broken':
                     verdict = 'broken'
                 elif got == after and after != before:

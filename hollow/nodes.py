@@ -34,7 +34,9 @@ CreateIndex = _node('CreateIndex', 'name table columns unique if_not_exists')   
 DropIndex = _node('DropIndex', 'name if_exists')
 Begin = _node('Begin', '')
 Commit = _node('Commit', '')
-Rollback = _node('Rollback', '')
+Rollback = _node('Rollback', 'to')          # to: a savepoint name, or None for a full rollback
+Savepoint = _node('Savepoint', 'name')
+Release = _node('Release', 'name')
 AlterTable = _node('AlterTable', 'name action arg1 arg2')
 # action: 'ADD' (arg1: ColumnDef), 'RENAME' (arg1: new table name),
 #         'RENAME COLUMN' (arg1: old name, arg2: new name)

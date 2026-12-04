@@ -10,6 +10,7 @@ class MemoryStorage:
         self._tables = {}               # name -> {'columns': [...], 'rows': {rowid: row}}
         self._indexes = {}              # lower name -> (name, table, [column names], unique)
         self._saved = None              # tables and indexes as they were at begin()
+        self._savepoints = []           # [name, (tables, indexes) copy]: a named stack
         self.in_transaction = False
         self.rollbacks = 0              # how many times the content went back in time
 
@@ -25,11 +26,14 @@ class MemoryStorage:
         row when given (ADD COLUMN). Rowids do not move."""
         t = self._tables.pop(name)
         old_names = [c.name.lower() for c in t['columns']]
+        kept = {c.name.lower(): c.name for c in columns}
         for k, (iname, table, cols, unique) in list(self._indexes.items()):
             if table == name:
-                # the index follows its columns by position, under their new names
-                at = [old_names.index(c.lower()) for c in cols]
-                self._indexes[k] = (iname, new_name, [columns[i].name for i in at], unique)
+                # an index column keeps its name if it survives; a renamed column (same
+                # count and order) follows by position. DROP COLUMN never drops one in use.
+                remapped = [kept.get(c.lower()) or columns[old_names.index(c.lower())].name
+                            for c in cols]
+                self._indexes[k] = (iname, new_name, remapped, unique)
         t['columns'] = list(columns)
         if convert is not None:
             t['rows'] = {rowid: tuple(convert(row)) for rowid, row in t['rows'].items()}
@@ -115,18 +119,57 @@ class MemoryStorage:
         if self.in_transaction:
             raise StorageError("cannot start a transaction within a transaction")
         self._saved = self._copy()
+        self._savepoints = []
         self.in_transaction = True
 
     def commit(self):
         self._saved = None
+        self._savepoints = []
         self.in_transaction = False
 
     def rollback(self):
+        # Full ROLLBACK: back to the state before the transaction began, whether it
+        # was opened by BEGIN (_saved) or by a bare SAVEPOINT (its first snapshot).
         if self._saved is not None:
             self._tables, self._indexes = self._saved
+        elif self._savepoints:
+            self._tables, self._indexes = self._savepoints[0][1]
         self._saved = None
+        self._savepoints = []
         self.in_transaction = False
         self.rollbacks += 1
+
+    # -- savepoints: a named stack of snapshots inside a transaction ----------
+    def savepoint(self, name):
+        """Mark a point to roll back to. A SAVEPOINT outside a transaction opens
+        one; RELEASE of that same savepoint then commits it."""
+        if not self.in_transaction:
+            self.in_transaction = True       # opened by savepoint; _saved stays None
+        self._savepoints.append([name, self._copy()])
+
+    def _find_savepoint(self, name):
+        key = name.lower()                   # savepoint names are case-blind, like SQLite
+        for i in range(len(self._savepoints) - 1, -1, -1):   # the most recent match
+            if self._savepoints[i][0].lower() == key:
+                return i
+        raise StorageError("no such savepoint: %s" % name)
+
+    def rollback_to(self, name):
+        i = self._find_savepoint(name)
+        tables, indexes = self._savepoints[i][1]
+        # a fresh copy: the live content must not share objects with the kept
+        # snapshot, which may be rolled back to again before it is released.
+        self._tables = {n: {'columns': list(t['columns']), 'rows': dict(t['rows'])}
+                        for n, t in tables.items()}
+        self._indexes = dict(indexes)
+        del self._savepoints[i + 1:]         # savepoints above it are cancelled; it stays
+        self.rollbacks += 1
+
+    def release(self, name):
+        i = self._find_savepoint(name)
+        del self._savepoints[i:]             # pop it and all above; the changes are kept
+        if not self._savepoints and self._saved is None:
+            self.in_transaction = False      # the bottom of a savepoint-opened transaction
 
     def close(self):
         pass

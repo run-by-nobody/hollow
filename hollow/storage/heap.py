@@ -470,6 +470,8 @@ class HeapStorage:
             self.pager.flush()
         self.in_transaction = False
         self.rollbacks = 0        # how many times the content went back in time
+        self._savepoints = []     # [name, pager snapshot]: a named stack inside a transaction
+        self._tx_from_begin = False  # True when BEGIN opened the transaction, not a SAVEPOINT
         self._load_catalog()
 
     def _load_catalog(self):
@@ -543,6 +545,7 @@ class HeapStorage:
         columns = list(columns)
         text = json.dumps([_column_out(c) for c in columns])     # may refuse: nothing changed yet
         old_names = [c.name.lower() for c in entry.columns]
+        kept = {c.name.lower(): c.name for c in columns}
         if entry.map_root is None:
             row = (new_name, entry.first_page, text)
         else:
@@ -551,8 +554,9 @@ class HeapStorage:
         for ix in self._indexes.values():
             if ix.table != name.lower():
                 continue
-            # the index follows its columns by position, under their new names
-            ix.columns = [columns[old_names.index(c.lower())].name for c in ix.columns]
+            # a surviving column keeps its name; a renamed one follows by position
+            ix.columns = [kept.get(c.lower()) or columns[old_names.index(c.lower())].name
+                          for c in ix.columns]
             ix.table = new_key
             self._catalog.update(ix.catalog_id, encode_row(
                 (ix.name, ix.root, json.dumps({"columns": ix.columns, "unique": ix.unique}),
@@ -693,12 +697,16 @@ class HeapStorage:
         if self.in_transaction:
             raise StorageError("cannot start a transaction within a transaction")
         self.pager.flush()
+        self._savepoints = []
+        self._tx_from_begin = True
         self.in_transaction = True
 
     def commit(self):
         """Write everything to the file. Ends the transaction if there is one."""
         self._open()
         self.pager.flush()
+        self._savepoints = []
+        self._tx_from_begin = False
         self.in_transaction = False
 
     def rollback(self):
@@ -706,8 +714,41 @@ class HeapStorage:
         self._open()
         self.pager.discard()
         self._load_catalog()
+        self._savepoints = []
+        self._tx_from_begin = False
         self.in_transaction = False
         self.rollbacks += 1
+
+    # -- savepoints: snapshots of the uncommitted pages, a named stack --------
+    def savepoint(self, name):
+        self._open()
+        if not self.in_transaction:
+            self.pager.flush()               # a bare SAVEPOINT: the file is the baseline
+            self._tx_from_begin = False
+            self.in_transaction = True
+        self._savepoints.append((name, self.pager.savepoint_state()))
+
+    def _find_savepoint(self, name):
+        key = name.lower()                   # savepoint names are case-blind, like SQLite
+        for i in range(len(self._savepoints) - 1, -1, -1):
+            if self._savepoints[i][0].lower() == key:
+                return i
+        raise StorageError("no such savepoint: %s" % name)
+
+    def rollback_to(self, name):
+        self._open()
+        i = self._find_savepoint(name)
+        self.pager.restore_state(self._savepoints[i][1])
+        self._load_catalog()
+        del self._savepoints[i + 1:]         # savepoints above it are cancelled; it stays
+        self.rollbacks += 1
+
+    def release(self, name):
+        self._open()
+        i = self._find_savepoint(name)
+        del self._savepoints[i:]             # pop it and all above; the changes are kept
+        if not self._savepoints and not self._tx_from_begin:
+            self.in_transaction = False      # the bottom of a savepoint-opened transaction
 
     # -- disk -----------------------------------------------------------
 

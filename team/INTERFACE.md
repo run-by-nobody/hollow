@@ -105,6 +105,14 @@ Added on 24 November:
   around; a name not found inside is looked up there. A subquery that never reads `outer` is run once per statement.
 - Storage, in use: `begin()`, `commit()`, `rollback()`, `in_transaction` (Boris). The executor commits after each
   statement only when `in_transaction` is false.
+- Savepoints (4 Dec, Boris): `savepoint(name)`, `rollback_to(name)`, `release(name)`. A named stack inside a
+  transaction. `SAVEPOINT` outside one opens a transaction (`in_transaction` becomes true); `RELEASE` of that same
+  savepoint leaves `in_transaction` false so the executor's auto-commit commits it. `rollback_to` keeps the savepoint
+  and bumps `rollbacks`; `release` keeps the changes and pops the savepoint and everything above it. A missing name is
+  `StorageError("no such savepoint: X")`. Names are case-blind. Parser matches `SAVEPOINT`/`RELEASE`/`TO` with `word()`.
+  Nodes: `Rollback(to)` (to=None is a full rollback), `Savepoint(name)`, `Release(name)`. On disk the snapshot is the
+  pager's uncommitted pages (`pager.savepoint_state()`/`restore_state()`); nothing reaches the file before COMMIT, so
+  crash-safety is unchanged.
 - Storage, optional: `alter_table(name, new_name, columns, convert=None)`: new name and/or columns, `convert(row)`
   applied to every row, rowids do not move. MemoryStorage and HeapStorage both have it (HeapStorage since
   v2320: in place, a refused ALTER leaves the table as it was). The rebuild path (drop, create, insert) is left

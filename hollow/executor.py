@@ -10,6 +10,16 @@ from .parser import parse
 from .select import EMPTY, Result, RowEnv, Scope, run_select
 
 
+def _constant_default(node):
+    """SQLite lets ADD COLUMN take a literal or a signed literal as its default, but
+    refuses an expression like (2 + 3) ('Cannot add a column with non-constant default')."""
+    if isinstance(node, N.Literal):
+        return True
+    if isinstance(node, N.Unary) and node.op in ('-', '+'):
+        return _constant_default(node.operand)
+    return False
+
+
 def affinity(type_name):
     """SQLite's column affinity for a declared type."""
     t = type_name.upper()
@@ -102,6 +112,8 @@ class Database:
             N.Begin: self._begin,
             N.Commit: self._commit,
             N.Rollback: self._rollback,
+            N.Savepoint: self._savepoint,
+            N.Release: self._release,
         }[type(stmt)]
         result = handler(stmt)
         # outside BEGIN ... COMMIT every statement is its own transaction
@@ -123,11 +135,25 @@ class Database:
         return Result()
 
     def _rollback(self, stmt):
-        if not self.storage.in_transaction:
-            raise HollowError('cannot rollback - no transaction is active')
-        self.storage.rollback()
+        to = getattr(stmt, 'to', None)
+        if to is not None:               # ROLLBACK TO name: the savepoint stays, the tx stays
+            self.storage.rollback_to(to)
+        else:
+            if not self.storage.in_transaction:
+                raise HollowError('cannot rollback - no transaction is active')
+            self.storage.rollback()
         self._keys = {}
         self._load_indexes()             # storage put its indexes back
+        return Result()
+
+    def _savepoint(self, stmt):
+        self.storage.savepoint(stmt.name)
+        return Result()
+
+    def _release(self, stmt):            # pop the savepoint; a missing one is SQLite's error
+        self.storage.release(stmt.name)
+        self._keys = {}
+        self._load_indexes()
         return Result()
 
     def _load_indexes(self):
@@ -263,6 +289,24 @@ class Database:
             old = cols[i]
             cols[i] = N.ColumnDef(stmt.arg2, old.type, old.primary_key, old.not_null, old.unique,
                                   old.default, old.default_sql)
+        elif stmt.action == 'DROP':             # DROP COLUMN (SQLite 3.35+)
+            i = next((k for k, c in enumerate(cols) if c.name.lower() == stmt.arg1.lower()), None)
+            if i is None:
+                raise HollowError('no such column: "%s"' % stmt.arg1)
+            if cols[i].primary_key:
+                raise HollowError('cannot drop column "%s": PRIMARY KEY' % stmt.arg1)
+            if cols[i].unique:
+                raise HollowError('cannot drop column "%s": UNIQUE' % stmt.arg1)
+            if any(itable == table and stmt.arg1.lower() in [n.lower() for n in icols]
+                   for _, itable, icols, _ in self._indexes.values()):
+                raise HollowError('cannot drop column "%s": used by an index' % stmt.arg1)
+            if len(cols) == 1:
+                raise HollowError('cannot drop column "%s": no other columns' % stmt.arg1)
+            del cols[i]
+
+            def convert(row, _i=i):
+                row = tuple(row)
+                return row if _i >= len(row) else row[:_i] + row[_i + 1:]
         else:                                   # ADD COLUMN
             col = stmt.arg1
             if any(c.name.lower() == col.name.lower() for c in cols):
@@ -271,6 +315,8 @@ class Database:
                 raise HollowError('Cannot add a PRIMARY KEY column')
             if col.unique:
                 raise HollowError('Cannot add a UNIQUE column')
+            if col.default is not None and not _constant_default(col.default):
+                raise HollowError('Cannot add a column with non-constant default')
             value = None if col.default is None else evaluate(col.default, EMPTY)
             value = coerce(value, affinity(col.type))
             if col.not_null and value is None and any(True for _ in self.storage.scan(table)):

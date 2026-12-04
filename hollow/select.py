@@ -32,6 +32,7 @@ class Result:
         # per column: the affinity of the table column it comes from, or None for an
         # expression. Used when this result is itself a table: FROM (SELECT ...).
         self.affinities = list(affinities) if affinities is not None else [None] * len(self.columns)
+        self.collations = [None] * len(self.columns)  # per column: 'NOCASE' / 'RTRIM' / None
 
     def __repr__(self):
         return 'Result(columns=%r, rows=%r, rowcount=%r)' % (self.columns, self.rows, self.rowcount)
@@ -626,11 +627,30 @@ def _collect_aggregates(expr, out):
 # aggregates
 # --------------------------------------------------------------------------
 
-def _distinct_values(values):
+def _expr_collation(scope, expr, idx=None):
+    """The collation an expression carries as a GROUP BY / DISTINCT / set-op key:
+    an explicit COLLATE wins (BINARY means none), else a bare column's declared
+    collation, else None (binary). Mirrors how SQLite resolves a key's collation."""
+    if expr is not None:
+        c = explicit_collation(expr)
+        if c is not None:
+            return None if c == "BINARY" else c
+    if idx is not None:
+        return scope.collation_at[idx]
+    if expr is not None and type(expr).__name__ == "Column":
+        try:
+            at = scope.index(expr.table, expr.name)
+        except HollowError:
+            return None
+        return scope.collation_at[at] if at is not None else None
+    return None
+
+
+def _distinct_values(values, coll=None):
     seen = set()
     out = []
     for v in values:
-        k = sort_key(v)
+        k = sort_key(fold(v, coll))  # a case-blind (NOCASE) or RTRIM key folds first
         if k not in seen:
             seen.add(k)
             out.append(v)
@@ -659,18 +679,21 @@ def _aggregate(func, scope, rows, aliases):
         env.row = row
         values.append(evaluate(args[0], env))
 
+    coll = _expr_collation(scope, args[0])  # collation of the aggregated expression
+
     if name in ("min", "max"):
-        best, best_i = None, None
+        best, bk, best_i = None, None, None
         for i, v in enumerate(values):
             if v is None:
                 continue  # aggregates skip NULL
-            if best_i is None or (compare(v, best) < 0 if name == "min" else compare(v, best) > 0):
-                best, best_i = v, i
+            vk = fold(v, coll)
+            if best_i is None or (compare(vk, bk) < 0 if name == "min" else compare(vk, bk) > 0):
+                best, bk, best_i = v, vk, i
         return best, best_i
 
     present = [v for v in values if v is not None]
     if getattr(func, "distinct", False):
-        present = _distinct_values(present)
+        present = _distinct_values(present, coll)
     if name == "count":
         return len(present), None
     if name == "group_concat":
@@ -819,11 +842,13 @@ def _run_compound(db, stmt, outer):
     parts = _compound_parts(stmt)
     first = run_select(db, parts[0][1], outer)
     columns, affinities = first.columns, first.affinities
+    # a set op compares by the collation of the matching column of the FIRST SELECT
+    colls = getattr(first, "collations", None) or [None] * len(columns)
     rows = list(first.rows)
     names = [[c.lower() for c in columns]]
 
     def key(row):
-        return tuple(sort_key(v) for v in row)
+        return tuple(sort_key(fold(v, c)) for v, c in zip(row, colls))
 
     def unique(seq):
         # of two rows that compare equal (1 and 1.0) SQLite keeps the one that came last
@@ -860,9 +885,13 @@ def _run_compound(db, stmt, outer):
     order_by = list(stmt.order_by or [])
     plan = []
     for n, term in enumerate(order_by, 1):
-        pos = _ordinal(term.expr, len(columns), "ORDER BY")
-        if pos is None and type(term.expr).__name__ == "Column" and term.expr.table is None:
-            want = term.expr.name.lower()
+        written = explicit_collation(term.expr)   # ORDER BY 1 COLLATE NOCASE
+        texpr = term.expr
+        while type(texpr).__name__ == "Collate":
+            texpr = texpr.expr
+        pos = _ordinal(texpr, len(columns), "ORDER BY")
+        if pos is None and type(texpr).__name__ == "Column" and texpr.table is None:
+            want = texpr.name.lower()
             for part_names in names:
                 if want in part_names:
                     pos = part_names.index(want)
@@ -870,18 +899,19 @@ def _run_compound(db, stmt, outer):
         if pos is None:
             # or the very expression of a result column: ... ORDER BY n + 1, ORDER BY a.n
             for _op, part in parts:
-                pos = _same_item(part, term.expr)
+                pos = _same_item(part, texpr)
                 if pos is not None:
                     break
         if pos is None:
             ordinal = "%d%s" % (n, "st" if n % 10 == 1 and n != 11 else "nd" if n % 10 == 2 and n != 12
                                 else "rd" if n % 10 == 3 and n != 13 else "th")
             raise HollowError("%s ORDER BY term does not match any column in the result set" % ordinal)
-        plan.append((pos, bool(term.desc)))
+        tcoll = (None if written == "BINARY" else written) if written else colls[pos]
+        plan.append((pos, bool(term.desc), tcoll))
     if plan:
         def cmp_rows(x, y):
-            for pos, desc in plan:
-                c = compare(x[pos], y[pos])
+            for pos, desc, tcoll in plan:
+                c = compare(fold(x[pos], tcoll), fold(y[pos], tcoll))
                 if c:
                     return -c if desc else c
             return 0
@@ -895,6 +925,7 @@ def _run_compound(db, stmt, outer):
         rows = rows[:limit]
     result = Result(columns, rows, affinities=affinities)
     result.in_affinities = last_affinities
+    result.collations = colls
     return result
 
 
@@ -946,6 +977,8 @@ def run_select(db, stmt, outer=None):
             affinities.append(affinity_of(expr.type))
         else:
             affinities.append(None)
+    # the collation each result column carries, for DISTINCT and for a compound set op
+    out_collations = [_expr_collation(scope, expr, idx) for expr, _n, idx in items]
 
     aliases = {}
     for item in stmt.items:
@@ -1001,17 +1034,11 @@ def run_select(db, stmt, outer=None):
 
     # ORDER BY a NOCASE column sorts case-blind: the key is folded, the value shown is not
     def _term_collation(pos, expr):
+        # ORDER BY an alias takes the collation of the expression behind it,
+        # including an explicit COLLATE: ... s COLLATE NOCASE AS t ... ORDER BY t
         if pos is not None:
-            expr, idx = items[pos][0], items[pos][2]
-            if idx is not None:
-                return scope.collation_at[idx]
-        if type(expr).__name__ != "Column":
-            return None
-        try:
-            at = scope.index(expr.table, expr.name)
-        except HollowError:
-            return None
-        return scope.collation_at[at] if at is not None else None
+            return _expr_collation(scope, items[pos][0], items[pos][2])
+        return _expr_collation(scope, expr)
     order_colls = [(None if written == "BINARY" else written) if written else _term_collation(pos, expr)
                    for (pos, expr, _d), written in zip(order_plan, order_explicit)]
 
@@ -1026,6 +1053,7 @@ def run_select(db, stmt, outer=None):
             raise HollowError("a GROUP BY clause is required before HAVING")
         # GROUP BY 1 and GROUP BY alias mean the result column
         group_exprs = []
+        group_colls = []
         for g in group_by:
             pos = _ordinal(g, len(items), "GROUP BY")
             if pos is not None:
@@ -1034,8 +1062,10 @@ def run_select(db, stmt, outer=None):
                     group_exprs.append(idx)
                 else:
                     group_exprs.append(items[pos][0])
+                group_colls.append(out_collations[pos])
             else:
                 group_exprs.append(g)
+                group_colls.append(_expr_collation(scope, g))
         for g in group_exprs:
             if not isinstance(g, int):
                 probe = []
@@ -1047,8 +1077,10 @@ def run_select(db, stmt, outer=None):
             env = RowEnv(scope, None, aliases)
             for row in rows:
                 env.row = row
-                # sort_key makes 1 and 1.0 one group, and all NULLs one group
-                key = tuple(sort_key(row[g] if isinstance(g, int) else evaluate(g, env)) for g in group_exprs)
+                # sort_key makes 1 and 1.0 one group, and all NULLs one group;
+                # fold() makes a NOCASE / RTRIM key group the way that collation sees it
+                key = tuple(sort_key(fold(row[g] if isinstance(g, int) else evaluate(g, env), c))
+                            for g, c in zip(group_exprs, group_colls))
                 groups.setdefault(key, []).append(row)
             ordered = [groups[k] for k in sorted(groups)]
         else:
@@ -1083,7 +1115,7 @@ def run_select(db, stmt, outer=None):
         seen = set()
         unique = []
         for out, keys in produced:
-            k = tuple(sort_key(v) for v in out)
+            k = tuple(sort_key(fold(v, c)) for v, c in zip(out, out_collations))
             if k not in seen:
                 seen.add(k)
                 unique.append((out, keys))
@@ -1108,4 +1140,6 @@ def run_select(db, stmt, outer=None):
     if limit is not None and limit >= 0:  # a negative LIMIT means no limit
         result = result[:limit]
 
-    return Result(columns, result, affinities=affinities)
+    out = Result(columns, result, affinities=affinities)
+    out.collations = out_collations
+    return out

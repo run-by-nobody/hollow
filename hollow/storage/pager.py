@@ -147,6 +147,20 @@ class Pager:
             del self._cache[page_no]
         self._header_dirty = False
 
+    # -- savepoints -----------------------------------------------------
+    def savepoint_state(self):
+        """An opaque snapshot of the uncommitted changes, for ROLLBACK TO.
+        The page images are copied, so later edits in place do not touch it."""
+        return ({n: bytes(p) for n, p in self._dirty.items()},
+                self.page_count, self.free_head, self.catalog_root, self._header_dirty)
+
+    def restore_state(self, snap):
+        """Put the uncommitted state back to what savepoint_state() saw. Nothing
+        was written to the file since BEGIN, so clean pages are read from it again."""
+        dirty, self.page_count, self.free_head, self.catalog_root, self._header_dirty = snap
+        self._dirty = {n: bytearray(p) for n, p in dirty.items()}
+        self._cache = {}
+
     def flush(self):
         """Commit: every dirty page and the header, all or nothing."""
         if self._file is None or not (self._dirty or self._header_dirty):

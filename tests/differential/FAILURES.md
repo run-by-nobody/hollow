@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-49 misses on 2026-12-03. Written by the harness.
+38 misses on 2026-12-04. Written by the harness.
 
 ## 15_constraints_defaults.sql:20 (Hollow error)
 
@@ -8,41 +8,6 @@
 
 - SQLite: `[(2, 'b'), (3, None), (4, None), (10, 'ten'), (11, 'after ten'), (12, 'null id'), ... 7 rows]`
 - Hollow: `HollowError: no such column: rowid`
-
-## 20_review_transactions.sql:98 (Hollow error)
-
-    SAVEPOINT sp
-
-- SQLite: `[]`
-- Hollow: `HollowError: near "SAVEPOINT": syntax error`
-
-## 20_review_transactions.sql:100 (Hollow error)
-
-    ROLLBACK TO sp
-
-- SQLite: `[]`
-- Hollow: `HollowError: near "TO": syntax error`
-
-## 20_review_transactions.sql:102 (different rows)
-
-    SELECT id FROM t WHERE id >= 30 ORDER BY id
-
-- SQLite: `[(30,)]`
-- Hollow: `[(30,), (31,)]`
-
-## 20_review_transactions.sql:103 (Hollow error)
-
-    SAVEPOINT outer_sp
-
-- SQLite: `[]`
-- Hollow: `HollowError: near "SAVEPOINT": syntax error`
-
-## 20_review_transactions.sql:105 (Hollow error)
-
-    RELEASE outer_sp
-
-- SQLite: `[]`
-- Hollow: `HollowError: near "RELEASE": syntax error`
 
 ## 20_review_transactions.sql:110 (SQLite refuses it, Hollow answers)
 
@@ -57,48 +22,6 @@
 
 - SQLite: `[(1, 'a'), (2, 'b'), (3, 'c')]`
 - Hollow: `[(2, 'a'), (3, 'b'), (4, 'c')]`
-
-## 21_review_alter_table.sql:30 (SQLite refuses it, Hollow answers)
-
-    ALTER TABLE p ADD COLUMN ex INTEGER DEFAULT (2 + 3)
-
-- SQLite: `OperationalError: Cannot add a column with non-constant default`
-- Hollow: `[]`
-
-## 21_review_alter_table.sql:31 (SQLite refuses it, Hollow answers)
-
-    SELECT must, ex FROM p WHERE id <= 2 ORDER BY id
-
-- SQLite: `OperationalError: no such column: ex`
-- Hollow: `[(0, 5), (0, 5)]`
-
-## 21_review_alter_table.sql:72 (Hollow error)
-
-    ALTER TABLE p DROP COLUMN free
-
-- SQLite: `[]`
-- Hollow: `HollowError: near "DROP": syntax error`
-
-## 21_review_alter_table.sql:73 (different rows)
-
-    SELECT * FROM p WHERE pk = 1
-
-- SQLite: `[(1, 'ANN', 19, 'none', -1.5, 7, 0)]`
-- Hollow: `[(1, 'ANN', 19, 'none', -1.5, None, 7, 0, 5)]`
-
-## 21_review_alter_table.sql:76 (Hollow error)
-
-    ALTER TABLE p DROP note
-
-- SQLite: `[]`
-- Hollow: `HollowError: near "DROP": syntax error`
-
-## 21_review_alter_table.sql:77 (SQLite refuses it, Hollow answers)
-
-    SELECT note FROM p
-
-- SQLite: `OperationalError: no such column: note`
-- Hollow: `[('none',), ('none',), ('none',), ('none',), ('n',), ('none',), ... 7 rows]`
 
 ## 22_review_in_exists.sql:31 (Hollow error)
 

@@ -346,7 +346,7 @@ class AlterOnDiskTest(TempFile):
         db.execute("CREATE INDEX tn ON t (name)")
         before = [(rowid, row[0]) for rowid, row in db.storage.scan("t")]
         db.execute("ALTER TABLE t ADD COLUMN neg INTEGER DEFAULT -3")
-        db.execute("ALTER TABLE t ADD COLUMN five INTEGER DEFAULT (2 + 3)")
+        db.execute("ALTER TABLE t ADD COLUMN five INTEGER DEFAULT 5")  # SQLite refuses (2 + 3) here
         db.execute("ALTER TABLE t RENAME COLUMN name TO title")
         db.execute("ALTER TABLE t RENAME TO items")
         db.close()

@@ -6,7 +6,7 @@ A statement that fails changes nothing: every check is done before the first wri
 from . import nodes as N
 from .errors import HollowError
 from .expr import collation_of, evaluate, fold, sort_key, to_num, to_text, truthy
-from .parser import parse
+from .parser import Parser, parse
 from .select import EMPTY, Result, RowEnv, Scope, run_select
 
 
@@ -66,6 +66,7 @@ class Database:
         self.storage = storage
         self._keys = {}          # table -> what _known_keys read, kept between INSERTs
         self._keys_stamp = 0
+        self._check_cache = {}   # CHECK text -> parsed expression (schema is small and stable)
         # name -> (name as written, table, column names, unique). Since 27 Nov an index is a
         # B-tree in storage (storage.create_index, Boris): written in the file, kept up to date
         # by storage on every write, used by select.py to seek. This dict is only a copy of
@@ -296,7 +297,7 @@ class Database:
                 raise HollowError('duplicate column name: %s' % stmt.arg2)
             old = cols[i]
             cols[i] = N.ColumnDef(stmt.arg2, old.type, old.primary_key, old.not_null, old.unique,
-                                  old.default, old.default_sql)
+                                  old.default, old.default_sql, getattr(old, 'check', None))
         elif stmt.action == 'DROP':             # DROP COLUMN (SQLite 3.35+)
             i = next((k for k, c in enumerate(cols) if c.name.lower() == stmt.arg1.lower()), None)
             if i is None:
@@ -363,8 +364,43 @@ class Database:
         return Result()
 
     # -- constraints
+    def _table_checks(self, cols):
+        """[(sql_text, parsed_expr)] for every CHECK constraint on the table. The expression is
+        parsed once and cached; it is evaluated against the whole row when a write is checked."""
+        out = []
+        for c in cols:
+            text = getattr(c, 'check', None)
+            if not text:
+                continue
+            expr = self._check_cache.get(text)
+            if expr is None:
+                p = Parser(text)
+                expr = p.expr()
+                if p.tok.kind != 'EOF':
+                    raise HollowError('malformed CHECK constraint: %s' % text)
+                self._check_cache[text] = expr
+            out.append((text, expr))
+        return out
+
+    def _check_passes(self, expr, env):
+        """A CHECK is satisfied when its value is NULL or true; it fails only on a false (0)."""
+        v = evaluate(expr, env)
+        return v is None or truthy(v)
+
+    def _run_checks(self, table, cols, rows):
+        """Raise on the first row that violates a CHECK. rows: the rows being written."""
+        checks = self._table_checks(cols)
+        if not checks:
+            return
+        scope = self._scope(table, cols)
+        for text, expr in checks:
+            for r in rows:
+                if not self._check_passes(expr, RowEnv(scope, r)):
+                    raise HollowError('CHECK constraint failed: %s' % text)
+
     def _check(self, table, cols, rows):
         """rows: the whole future content of the table, as a list of tuples."""
+        self._run_checks(table, cols, rows)
         for i, c in enumerate(cols):
             if c.not_null:
                 for r in rows:
@@ -478,6 +514,7 @@ class Database:
 
         # Only the new rows are checked: the rows already there passed, and
         # their keys are in known['keys']. Same order of errors as _check.
+        self._run_checks(table, cols, new)
         fresh = {}
         for i, c in enumerate(cols):
             if c.not_null:
@@ -522,11 +559,19 @@ class Database:
 
     def _insert_or_ignore(self, stmt, table, cols, new, known, high):
         """INSERT OR IGNORE: skip any row that would violate a constraint."""
+        checks = self._table_checks(cols)
+        cscope = self._scope(table, cols) if checks else None
         inserted = 0
         for row in new:
             skip = False
             for i, c in enumerate(cols):
                 if c.not_null and row[i] is None:
+                    skip = True
+                    break
+            if skip:
+                continue
+            for _text, expr in checks:
+                if not self._check_passes(expr, RowEnv(cscope, row)):
                     skip = True
                     break
             if skip:
@@ -569,6 +614,7 @@ class Database:
                         raise HollowError('NOT NULL constraint failed: %s.%s' % (stmt.table, c.name))
                     row[i] = coerce(evaluate(c.default, EMPTY), affinity(c.type))
             row = tuple(row)
+            self._run_checks(table, cols, [row])     # REPLACE still enforces CHECK, raising on a fail
             # find and delete conflicting rows
             to_delete = []
             for rowid, existing in self.storage.scan(table):

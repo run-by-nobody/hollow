@@ -53,8 +53,11 @@ Compound = _node('Compound', 'op left right order_by limit offset')
 # op: 'UNION', 'UNION ALL', 'INTERSECT', 'EXCEPT'; left: Select or Compound (they chain to the left),
 # right: Select. order_by / limit / offset are set on the outermost Compound only.
 
-ColumnDef = _node('ColumnDef', 'name type primary_key not_null unique default default_sql')
-# default: the parsed expression; default_sql: the same as written, for storage to persist
+ColumnDef = _node('ColumnDef', 'name type primary_key not_null unique default default_sql check')
+# default: the parsed expression; default_sql: the same as written, for storage to persist.
+# check: the SQL text of a CHECK constraint on the row (or None). A table-level CHECK is folded
+# onto a column too; every check is evaluated against the whole row, so which column holds it
+# does not matter. Several checks on one column are joined with AND.
 SelectItem = _node('SelectItem', 'expr alias text')      # text: the expression as written
 Star = _node('Star', 'table')
 TableRef = _node('TableRef', 'name alias')

@@ -176,6 +176,7 @@ class Parser:
         self.expect_op('(')
         cols = []
         pk_columns = None
+        table_checks = []
         while True:
             # table-level PRIMARY KEY (a, b)
             if self.tok[:2] == ('KEYWORD', 'PRIMARY') and self.peek(1).kind in ('IDENT', 'KEYWORD') \
@@ -186,17 +187,37 @@ class Parser:
                 while self.op(','):
                     pk_columns.append(self.ident())
                 self.expect_op(')')
+            elif self._at_check():                       # table-level CHECK ( expr )
+                table_checks.append(self.check_expr())
             else:
                 cols.append(self.column_def())
             if not self.op(','):
                 break
         self.expect_op(')')
+        # A table-level CHECK is evaluated against the whole row like a column one, so fold it
+        # onto the first column: storage persists it per column and the executor runs them all.
+        for text in table_checks:
+            if cols:
+                cols[0].check = text if cols[0].check is None else '(%s) AND (%s)' % (cols[0].check, text)
         return N.CreateTable(name, cols, ine, pk_columns)
+
+    def _at_check(self):
+        return self.tok.kind == 'IDENT' and str(self.tok.value).upper() == 'CHECK'
+
+    def check_expr(self):
+        """CHECK ( expr ): returns the SQL text of the expression (parsed again when enforced)."""
+        self.ident()                      # consume CHECK
+        self.expect_op('(')
+        start = self.tok.pos
+        self.expr()
+        text = self.sql[start:self.tok.pos].strip()
+        self.expect_op(')')
+        return text
 
     def column_def(self):
         col = N.ColumnDef(self.ident(), '', False, False, False, None)
         words = []
-        while self.tok.kind == 'IDENT':
+        while self.tok.kind == 'IDENT' and not self._at_check():
             words.append(self.ident())
         if words and self.op('('):          # VARCHAR(20), DECIMAL(10, 2)
             while not self.op(')'):
@@ -217,6 +238,9 @@ class Parser:
                 col.default_sql = self.sql[start:self.tok.pos].strip()
             elif self.at_collate():         # COLLATE after another constraint: kept in the type text
                 col.type = (col.type + ' COLLATE ' + self.collation_name()).strip()
+            elif self._at_check():
+                text = self.check_expr()
+                col.check = text if col.check is None else '(%s) AND (%s)' % (col.check, text)
             else:
                 break
         return col

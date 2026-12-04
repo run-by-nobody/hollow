@@ -48,7 +48,10 @@ A SQL value is a Python `None`, `int`, `float`, `str` or `bytes`. A row is a `tu
 ## Parser -> AST (hollow/nodes.py)
 
 Statements: `CreateTable(name, columns: list[ColumnDef], if_not_exists)`, `DropTable(name, if_exists)`,
-`Insert(table, columns|None, rows: list[list[Expr]] | select)`, `Update(table, sets: list[(col, Expr)], where)`,
+`Insert(table, columns|None, rows: list[list[Expr]] | select, conflict, upsert)`, `Update(table, sets: list[(col, Expr)], where)`,
+`conflict` is 'IGNORE'/'REPLACE'/None (INSERT OR ...). `upsert` is an `Upsert(target, action, sets, where)` for
+`INSERT ... ON CONFLICT`, else None: `target` the conflict-target columns (or None), `action` 'NOTHING'/'UPDATE',
+`sets` list[(col, Expr)], `where` the DO UPDATE WHERE. In those exprs a bare column is the existing row, `excluded.col` the proposed one.
 `Delete(table, where)`, `Select(items, from_, where, group_by, having, order_by, limit, offset, distinct)`.
 
 `ColumnDef(name, type, primary_key, not_null, unique, default)`.

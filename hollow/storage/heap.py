@@ -361,10 +361,11 @@ class StoredColumn:
     """Stand-in for hollow.nodes.ColumnDef when that module cannot be imported."""
 
     def __init__(self, name, type=None, primary_key=False, not_null=False,
-                 unique=False, default=None, default_sql=None):
+                 unique=False, default=None, default_sql=None, check=None):
         self.name, self.type = name, type
         self.primary_key, self.not_null, self.unique = primary_key, not_null, unique
         self.default, self.default_sql = default, default_sql
+        self.check = check
 
     def __repr__(self):
         return "StoredColumn(%r, %r)" % (self.name, self.type)
@@ -402,7 +403,8 @@ def _column_out(col):
             "primary_key": bool(getattr(col, "primary_key", False)),
             "not_null": bool(getattr(col, "not_null", False)),
             "unique": bool(getattr(col, "unique", False)),
-            "default": stored}
+            "default": stored,
+            "check": getattr(col, "check", None)}       # CHECK constraint, as SQL text
 
 
 def _column_in(data):
@@ -431,6 +433,7 @@ def _column_in(data):
     col = make(name=data["name"], type=data["type"], primary_key=data["primary_key"],
                not_null=data["not_null"], unique=data["unique"], default=default)
     col.default_sql = sql
+    col.check = data.get("check")        # older catalogues have no key: no CHECK
     return col
 
 

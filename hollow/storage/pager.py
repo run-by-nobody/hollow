@@ -5,11 +5,18 @@ chain, a B-tree, or the free list. Pages are cached in memory; nothing reaches
 the disk before flush().
 
 flush() goes through the write-ahead log (wal.py, the file "<path>-wal"): the
-page images of the commit, page 0 included, are appended to the log and
-fsynced FIRST; only then are they written in place and the database file
-fsynced; then the log is emptied. Opening a file replays a whole commit left in
-the log, so a crash at any point of flush() leaves the state before or the
-state after, never a mix (tests/test_crash.py cuts it at every write).
+page images of the commit are appended to the log and fsynced. That is the ONE
+fsync per commit. The pages stay in the log and in an in-memory map
+(_wal_pages); a checkpoint writes them to the database file, fsyncs it, and
+resets the log, but only when the log has grown past _WAL_CHECKPOINT frames or
+the file is being closed. read() checks the in-memory map before going to disk,
+so the file can be behind without anyone noticing.
+
+Opening a file still replays a commit left in the log, so a crash at any point
+leaves the state before or the state after, never a mix (tests/test_crash.py
+cuts it at every write). The only change is WHEN the database file catches up:
+not after every commit, but in batches. A crash between checkpoints loses no
+committed data: recover() reads the WAL, not the file.
 """
 import os
 import struct
@@ -26,12 +33,15 @@ _HEADER = struct.Struct(">8sHIIII")
 
 PAGE_FREE = 0xFF  # first byte of a page on the free list
 
+_WAL_CHECKPOINT = 1000  # checkpoint when the log passes this many frames
+
 
 class Pager:
     def __init__(self, path, page_size=PAGE_SIZE):
         self.path = path
         self._dirty = {}       # page number -> bytearray
         self._cache = {}       # page number -> bytearray (clean)
+        self._wal_pages = {}   # page number -> bytes (committed, not yet on disk)
         self._header_dirty = False
         self.disk_reads = 0    # pages read from the file since open (tests count them)
         self._file = open(path, "r+b" if os.path.exists(path) else "w+b")
@@ -100,12 +110,17 @@ class Pager:
         if page is None:
             page = self._cache.get(page_no)
         if page is None:
-            self._file.seek(page_no * self.page_size)
-            page = bytearray(self._file.read(self.page_size))
-            self.disk_reads += 1
-            if len(page) < self.page_size:
-                page.extend(bytes(self.page_size - len(page)))
-            self._cache[page_no] = page
+            wp = self._wal_pages.get(page_no)
+            if wp is not None:
+                page = bytearray(wp)
+                self._cache[page_no] = page
+            else:
+                self._file.seek(page_no * self.page_size)
+                page = bytearray(self._file.read(self.page_size))
+                self.disk_reads += 1
+                if len(page) < self.page_size:
+                    page.extend(bytes(self.page_size - len(page)))
+                self._cache[page_no] = page
         return page
 
     def mark_dirty(self, page_no):
@@ -138,11 +153,18 @@ class Pager:
 
     # -- disk -----------------------------------------------------------
     def discard(self):
-        """Forget every change since the last flush(): the file is the truth again."""
+        """Forget every change since the last flush(): the committed state is the truth.
+
+        The committed header may be in _wal_pages (not yet on disk), so we look
+        there first."""
         self._dirty = {}
-        self._file.seek(0)
-        (_, _, _, self.page_count,
-         self.free_head, self.catalog_root) = _HEADER.unpack(self._file.read(_HEADER.size))
+        if 0 in self._wal_pages:
+            (_, _, _, self.page_count,
+             self.free_head, self.catalog_root) = _HEADER.unpack_from(self._wal_pages[0], 0)
+        else:
+            self._file.seek(0)
+            (_, _, _, self.page_count,
+             self.free_head, self.catalog_root) = _HEADER.unpack(self._file.read(_HEADER.size))
         for page_no in [n for n in self._cache if n >= self.page_count]:
             del self._cache[page_no]
         self._header_dirty = False
@@ -162,7 +184,11 @@ class Pager:
         self._cache = {}
 
     def flush(self):
-        """Commit: every dirty page and the header, all or nothing."""
+        """Commit: every dirty page and the header, all or nothing.
+
+        The pages are appended to the WAL (one fsync) and kept in _wal_pages.
+        They are NOT written to the database file here. The file catches up at
+        the next _checkpoint(), which runs when the log is long enough or on close."""
         if self._file is None or not (self._dirty or self._header_dirty):
             return
         pages = {n: bytes(p) for n, p in self._dirty.items()}
@@ -172,15 +198,25 @@ class Pager:
                               self.page_count, self.free_head, self.catalog_root)
             pages[0] = bytes(head)
         self._wal.append(pages, self.page_count)     # step 1: durable from here
-        self._write_in_place(pages)                  # steps 2, 3, 4
+        self._wal_pages.update(pages)                # remember for reads
         self._cache.update(self._dirty)
         self._dirty = {}
         self._header_dirty = False
+        if self._wal.frame_count >= _WAL_CHECKPOINT:
+            self._checkpoint()
+
+    def _checkpoint(self):
+        """Write every committed page to the database file, fsync, reset the log."""
+        if not self._wal_pages:
+            return
+        self._write_in_place(self._wal_pages)
+        self._wal_pages = {}
 
     def close(self):
         if self._file is not None:
             try:
                 self.flush()
+                self._checkpoint()
             finally:
                 self._file.close()
                 self._file = None

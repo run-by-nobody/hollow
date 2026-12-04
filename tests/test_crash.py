@@ -318,11 +318,17 @@ class CrashSweep(unittest.TestCase):
         self.sweep(keep=2048)        # half a page: a torn page
 
     def test_crash_during_the_replay_itself(self):
-        # Die in the commit after the log is whole (write 2 onward), then die
-        # again at every write of the recovery on the next open. A third, clean
-        # open must still see the state after: replaying twice is harmless.
+        # Die in the commit after the log is whole, then die again at every
+        # write of the recovery on the next open. A third, clean open must
+        # still see the state after: replaying twice is harmless.
+        # first_write is the WAL write; at first_write+1 and beyond the
+        # commit is recoverable.  With a deferred checkpoint last_write can
+        # equal first_write (only the WAL write happens during commit), so
+        # we cap it to avoid crashing the WAL write itself.
         results = {}
-        for at in (self.first_write + 1, self.last_write):
+        crash_points = sorted({self.first_write + 1,
+                               max(self.first_write + 1, self.last_write)})
+        for at in crash_points:
             work = tempfile.mkdtemp(dir=self.tmp.name)
             copy_database(self.base_dir, work)
             path = os.path.join(work, "t.db")

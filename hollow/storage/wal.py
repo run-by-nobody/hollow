@@ -60,6 +60,7 @@ class Wal:
         self._crc = 0              # crc of the last frame written (or of the header)
         self._file = open(path, "r+b" if os.path.exists(path) else "w+b")
         self._ready = False        # is there a whole header we can append after?
+        self.frame_count = 0       # frames since the last reset (for checkpoint threshold)
 
     # -- reading ----------------------------------------------------------
     def recover(self):
@@ -121,6 +122,7 @@ class Wal:
             os.fsync(f.fileno())
         self._end = HEADER_SIZE
         self._ready = True
+        self.frame_count = 0
 
     def append(self, pages, page_count):
         """One commit. pages: {page number: page image}. Durable when this returns."""
@@ -152,6 +154,7 @@ class Wal:
         os.fsync(f.fileno())
         self._crc = crc
         self._end = f.tell()
+        self.frame_count += len(pages)
 
     def reset(self):
         """Empty the log. ONLY after the database file holds the pages and is fsynced.

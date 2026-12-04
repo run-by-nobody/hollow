@@ -5,7 +5,7 @@ A statement that fails changes nothing: every check is done before the first wri
 """
 from . import nodes as N
 from .errors import HollowError
-from .expr import evaluate, sort_key, to_num, to_text, truthy
+from .expr import collation_of, evaluate, fold, sort_key, to_num, to_text, truthy
 from .parser import parse
 from .select import EMPTY, Result, RowEnv, Scope, run_select
 
@@ -240,30 +240,38 @@ class Database:
         return Result()
 
     def _unique_indexes(self, table, cols):
-        """The UNIQUE indexes of a table as (index entry, column positions)."""
+        """The UNIQUE indexes of a table as (index entry, column positions, collations)."""
         out = []
         for entry in self._indexes.values():
             if entry[1] == table and entry[3]:
-                out.append((entry, [self._position(table, cols, n) for n in entry[2]]))
+                positions = [self._position(table, cols, n) for n in entry[2]]
+                colls = [collation_of(cols[p].type) for p in positions]
+                out.append((entry, positions, colls))
         return out
 
     @staticmethod
-    def _index_key(row, positions):
-        """The key of a row in a UNIQUE index, or None: a NULL anywhere never collides."""
+    def _index_key(row, positions, collations=None):
+        """The key of a row in a UNIQUE index, or None: a NULL anywhere never collides.
+        When collations are given, fold each value through its collation before keying
+        (a NOCASE column treats 'Zed' and 'ZED' as the same key)."""
         if any(row[i] is None for i in positions):
             return None
+        if collations:
+            return tuple(sort_key(fold(row[i], collations[j])) for j, i in enumerate(positions))
         return tuple(sort_key(row[i]) for i in positions)
 
     def _check_indexes(self, table, cols, rows, entries=None):
         """rows: the whole future content of the table. Raises on a UNIQUE index collision."""
         if entries is None:
-            pairs = self._unique_indexes(table.lower(), cols)
+            triples = self._unique_indexes(table.lower(), cols)
         else:
-            pairs = [(e, [self._position(table, cols, n) for n in e[2]]) for e in entries]
-        for entry, positions in pairs:
+            triples = [(e, [self._position(table, cols, n) for n in e[2]],
+                         [collation_of(cols[self._position(table, cols, n)].type) for n in e[2]])
+                        for e in entries]
+        for entry, positions, colls in triples:
             seen = set()
             for r in rows:
-                k = self._index_key(r, positions)
+                k = self._index_key(r, positions, colls)
                 if k is None:
                     continue
                 if k in seen:
@@ -363,11 +371,12 @@ class Database:
                     if r[i] is None:
                         raise HollowError('NOT NULL constraint failed: %s.%s' % (table, c.name))
             if c.unique or c.primary_key:
+                coll = collation_of(c.type)
                 seen = set()
                 for r in rows:
                     if r[i] is None:
                         continue
-                    k = sort_key(r[i])
+                    k = sort_key(fold(r[i], coll))
                     if k in seen:
                         raise HollowError('UNIQUE constraint failed: %s.%s' % (table, c.name))
                     seen.add(k)
@@ -384,18 +393,19 @@ class Database:
         known = self._keys.get(table)
         if known is None:
             unique = [i for i, c in enumerate(cols) if c.unique or c.primary_key]
+            u_colls = {i: collation_of(cols[i].type) for i in unique}
             indexes = self._unique_indexes(table, cols)
-            known = {'keys': {i: set() for i in unique}, 'high': 0,
-                     'indexes': [(e, p, set()) for e, p in indexes]}
+            known = {'keys': {i: set() for i in unique}, 'u_colls': u_colls, 'high': 0,
+                     'indexes': [(e, p, cl, set()) for e, p, cl in indexes]}
             if unique or indexes or auto is not None:
                 for _, row in self.storage.scan(table):
-                    for _e, positions, keys in known['indexes']:
-                        k = self._index_key(row, positions)
+                    for _e, positions, colls, keys in known['indexes']:
+                        k = self._index_key(row, positions, colls)
                         if k is not None:
                             keys.add(k)
                     for i in unique:
                         if row[i] is not None:
-                            known['keys'][i].add(sort_key(row[i]))
+                            known['keys'][i].add(sort_key(fold(row[i], u_colls[i])))
                     if auto is not None and isinstance(row[auto], int) and row[auto] > known['high']:
                         known['high'] = row[auto]
             self._keys[table] = known
@@ -474,19 +484,20 @@ class Database:
                         raise HollowError('NOT NULL constraint failed: %s.%s' % (stmt.table, c.name))
             if i in known['keys']:
                 there, mine = known['keys'][i], set()
+                coll = known['u_colls'][i]
                 for r in new:
                     if r[i] is None:
                         continue
-                    k = sort_key(r[i])
+                    k = sort_key(fold(r[i], coll))
                     if k in there or k in mine:
                         raise HollowError('UNIQUE constraint failed: %s.%s' % (stmt.table, c.name))
                     mine.add(k)
                 fresh[i] = mine
         fresh_index = []
-        for entry, positions, there in known['indexes']:
+        for entry, positions, colls, there in known['indexes']:
             mine = set()
             for r in new:
-                k = self._index_key(r, positions)
+                k = self._index_key(r, positions, colls)
                 if k is None:
                     continue
                 if k in there or k in mine:
@@ -519,13 +530,13 @@ class Database:
             if skip:
                 continue
             for i in known['keys']:
-                if row[i] is not None and sort_key(row[i]) in known['keys'][i]:
+                if row[i] is not None and sort_key(fold(row[i], known['u_colls'][i])) in known['keys'][i]:
                     skip = True
                     break
             if skip:
                 continue
-            for _entry, positions, there in known['indexes']:
-                k = self._index_key(row, positions)
+            for _entry, positions, colls, there in known['indexes']:
+                k = self._index_key(row, positions, colls)
                 if k is not None and k in there:
                     skip = True
                     break
@@ -535,9 +546,9 @@ class Database:
             inserted += 1
             for i in known['keys']:
                 if row[i] is not None:
-                    known['keys'][i].add(sort_key(row[i]))
-            for _entry, positions, there in known['indexes']:
-                k = self._index_key(row, positions)
+                    known['keys'][i].add(sort_key(fold(row[i], known['u_colls'][i])))
+            for _entry, positions, colls, there in known['indexes']:
+                k = self._index_key(row, positions, colls)
                 if k is not None:
                     there.add(k)
         known['high'] = high
@@ -557,13 +568,15 @@ class Database:
                 conflict = False
                 for i, c in enumerate(cols):
                     if (c.unique or c.primary_key) and row[i] is not None \
-                            and existing[i] is not None and sort_key(row[i]) == sort_key(existing[i]):
+                            and existing[i] is not None \
+                            and sort_key(fold(row[i], known['u_colls'].get(i))) \
+                            == sort_key(fold(existing[i], known['u_colls'].get(i))):
                         conflict = True
                         break
                 if not conflict:
-                    for _entry, positions, _there in known['indexes']:
-                        k_new = self._index_key(row, positions)
-                        k_old = self._index_key(existing, positions)
+                    for _entry, positions, colls, _there in known['indexes']:
+                        k_new = self._index_key(row, positions, colls)
+                        k_old = self._index_key(existing, positions, colls)
                         if k_new is not None and k_new == k_old:
                             conflict = True
                             break

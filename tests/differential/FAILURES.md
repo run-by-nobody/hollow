@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-38 misses on 2026-12-04. Written by the harness.
+20 misses on 2026-12-04. Written by the harness.
 
 ## 15_constraints_defaults.sql:20 (Hollow error)
 
@@ -44,27 +44,6 @@
 - SQLite: `[]`
 - Hollow: `[(1.0,)]`
 
-## 27_review_indexes.sql:129 (SQLite refuses it, Hollow answers)
-
-    CREATE UNIQUE INDEX nc_u ON nc (name)
-
-- SQLite: `IntegrityError: UNIQUE constraint failed: nc.name`
-- Hollow: `[]`
-
-## 27_review_indexes.sql:133 (SQLite refuses it, Hollow answers)
-
-    INSERT INTO ncu VALUES ('ZED')
-
-- SQLite: `IntegrityError: UNIQUE constraint failed: ncu.name`
-- Hollow: `[]`
-
-## 27_review_indexes.sql:134 (different rows)
-
-    SELECT count(*) FROM ncu
-
-- SQLite: `[(1,)]`
-- Hollow: `[(2,)]`
-
 ## 28_review_disk.sql:13 (Hollow error)
 
     INSERT INTO f (id) VALUES (1)
@@ -93,117 +72,12 @@
 - SQLite: `[(1, 20000, 'blob'), (2, None, 'null')]`
 - Hollow: `[(1, 1, 'blob'), (2, None, 'null')]`
 
-## 29_review_collate_expr.sql:60 (same rows, wrong order)
-
-    SELECT id, s COLLATE NOCASE AS t FROM w ORDER BY t, id
-
-- SQLite: `[(5, None), (1, 'apple'), (2, 'Apple'), (6, 'apple '), (3, 'banana'), (4, 'Banana'), ... 8 rows]`
-- Hollow: `[(5, None), (2, 'Apple'), (4, 'Banana'), (1, 'apple'), (6, 'apple '), (3, 'banana'), ... 8 rows]`
-
 ## 29_review_collate_expr.sql:62 (Hollow error)
 
     SELECT id, s FROM w ORDER BY s COLLATE NOCASE NULLS LAST, id
 
 - SQLite: `[(1, 'apple'), (2, 'Apple'), (6, 'apple '), (3, 'banana'), (4, 'Banana'), (7, 'cherry'), ... 8 rows]`
 - Hollow: `HollowError: near "NULLS": syntax error`
-
-## 29_review_collate_expr.sql:63 (different rows)
-
-    SELECT count(*), count(DISTINCT s), count(DISTINCT s COLLATE NOCASE), count(DISTINCT n), count(DISTINCT n COLLATE BINARY), count(DISTINCT r) FROM w
-
-- SQLite: `[(8, 7, 5, 5, 7, 4)]`
-- Hollow: `[(8, 7, 7, 7, 7, 7)]`
-
-## 29_review_collate_expr.sql:64 (different rows)
-
-    SELECT min(s), max(s), min(s COLLATE NOCASE), max(s COLLATE NOCASE), min(n), max(n), min(n COLLATE BINARY), max(n COLLATE BINARY) FROM w WHERE id < 5
-
-- SQLite: `[('Apple', 'banana', 'apple', 'banana', 'Apple', 'cherry', 'Apple', 'cherry')]`
-- Hollow: `[('Apple', 'banana', 'Apple', 'banana', 'Apple', 'cherry', 'Apple', 'cherry')]`
-
-## 29_review_collate_expr.sql:65 (different rows)
-
-    SELECT count(*) FROM w GROUP BY s COLLATE NOCASE ORDER BY 1
-
-- SQLite: `[(1,), (1,), (1,), (1,), (2,), (2,)]`
-- Hollow: `[(1,), (1,), (1,), (1,), (1,), (1,), ... 8 rows]`
-
-## 29_review_collate_expr.sql:66 (different rows)
-
-    SELECT count(*), min(id) FROM w GROUP BY n ORDER BY 2
-
-- SQLite: `[(2, 1), (2, 3), (1, 4), (1, 5), (1, 6), (1, 8)]`
-- Hollow: `[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), ... 8 rows]`
-
-## 29_review_collate_expr.sql:68 (different rows)
-
-    SELECT count(*), min(id) FROM w GROUP BY r ORDER BY 2
-
-- SQLite: `[(3, 1), (1, 4), (1, 5), (1, 6), (2, 7)]`
-- Hollow: `[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), ... 8 rows]`
-
-## 29_review_collate_expr.sql:69 (different rows)
-
-    SELECT count(*), min(id) FROM w GROUP BY s COLLATE RTRIM ORDER BY 2
-
-- SQLite: `[(2, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 7), ... 7 rows]`
-- Hollow: `[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), ... 8 rows]`
-
-## 29_review_collate_expr.sql:71 (different rows)
-
-    SELECT count(*) FROM (SELECT DISTINCT s COLLATE NOCASE FROM w)
-
-- SQLite: `[(6,)]`
-- Hollow: `[(8,)]`
-
-## 29_review_collate_expr.sql:72 (different rows)
-
-    SELECT count(*) FROM (SELECT DISTINCT n FROM w)
-
-- SQLite: `[(6,)]`
-- Hollow: `[(8,)]`
-
-## 29_review_collate_expr.sql:73 (different rows)
-
-    SELECT count(*) FROM (SELECT DISTINCT r FROM w)
-
-- SQLite: `[(5,)]`
-- Hollow: `[(8,)]`
-
-## 29_review_collate_expr.sql:74 (different rows)
-
-    SELECT count(*) FROM (SELECT s COLLATE NOCASE FROM w UNION SELECT 'APPLE')
-
-- SQLite: `[(6,)]`
-- Hollow: `[(9,)]`
-
-## 29_review_collate_expr.sql:76 (different rows)
-
-    SELECT count(*) FROM (SELECT n FROM w WHERE id < 5 UNION SELECT s FROM w WHERE id < 5)
-
-- SQLite: `[(3,)]`
-- Hollow: `[(6,)]`
-
-## 29_review_collate_expr.sql:79 (different rows)
-
-    SELECT count(*) FROM (SELECT n FROM w WHERE id < 5 EXCEPT SELECT s FROM w WHERE id < 5)
-
-- SQLite: `[(1,)]`
-- Hollow: `[(2,)]`
-
-## 29_review_collate_expr.sql:80 (Hollow error)
-
-    SELECT s FROM w WHERE id IN (1, 4) UNION SELECT n FROM w WHERE id = 4 ORDER BY 1 COLLATE NOCASE
-
-- SQLite: `[('apple',), ('Banana',), ('cherry',)]`
-- Hollow: `HollowError: 1st ORDER BY term does not match any column in the result set`
-
-## 29_review_collate_expr.sql:91 (different rows)
-
-    SELECT nullif(s, 'APPLE' COLLATE NOCASE), nullif(s COLLATE NOCASE, 'APPLE'), nullif(n, 'APPLE') FROM w WHERE id < 3 ORDER BY id
-
-- SQLite: `[('apple', None, None), ('Apple', None, None)]`
-- Hollow: `[('apple', 'apple', 'Apple'), ('Apple', 'Apple', 'apple')]`
 
 ## 29_review_collate_expr.sql:92 (different rows)
 

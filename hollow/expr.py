@@ -719,6 +719,18 @@ def _dt_modify(p, mod):
         p.vHMS = True
         _dt_computeJD(p)
         return True
+    if mod.startswith("weekday "):
+        rest = mod[8:].strip()
+        if not rest.isdigit():
+            return False
+        target = int(rest)
+        if target > 6:                       # SQLite: 0 (Sunday) .. 6 (Saturday)
+            return False
+        _dt_computeJD(p)
+        cur = (p.iJD + 129600000) // _DAY % 7   # 0 = Sunday, same as %w above
+        p.iJD += ((target - cur) % 7) * _DAY    # forward to that weekday, time kept
+        p.vYMD = p.vHMS = False
+        return True
     mm = _MOD_RE.match(mod)
     if not mm:
         return False

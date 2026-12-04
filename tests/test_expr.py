@@ -442,6 +442,20 @@ class Functions(Typed):
         self.same(fn("instr", "hello", "ll"), 3)
         self.same(fn("instr", "hello", "z"), 0)
 
+    def test_char_unicode(self):
+        self.same(fn("char", 72, 105), "Hi")
+        self.same(fn("char"), "")
+        # SQLite reads each argument as an integer: a float truncates, a NULL is 0
+        self.same(fn("char", 72.9), "H")
+        self.same(fn("char", None), "\x00")
+        self.same(fn("unicode", "A"), 65)
+        self.same(fn("unicode", "Àb"), 192)
+        # SQLite: unicode('') and unicode(NULL) are both NULL
+        self.assertIsNone(fn("unicode", ""))
+        self.assertIsNone(fn("unicode", None))
+        # a number is read as its text first: unicode(65) is ord('6') = 54
+        self.same(fn("unicode", 65), 54)
+
     def test_scalar_min_max(self):
         self.same(fn("max", 1, 3, 2), 3)
         self.same(fn("min", 1, "a"), 1)

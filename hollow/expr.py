@@ -564,6 +564,33 @@ def _f_quote(x):
     return "'" + x.replace("'", "''") + "'"
 
 
+def _f_char(*args):
+    """char(X1,...,XN): a string of the characters at those code points.
+
+    Each argument is read as an integer (a NULL counts as 0, like SQLite);
+    an out-of-range code point becomes U+FFFD, the replacement character."""
+    out = []
+    for a in args:
+        c = to_integer(a)
+        if c is None:
+            c = 0
+        if c < 0 or c > 0x10FFFF:
+            c = 0xFFFD
+        out.append(chr(c))
+    return "".join(out)
+
+
+def _f_unicode(x):
+    """unicode(X): the code point of the first character of X as text.
+    NULL and the empty string give NULL; a number is read as its text first."""
+    if x is None:
+        return None
+    s = to_text(x)
+    if not s:
+        return None
+    return ord(s[0])
+
+
 # --------------------------------------------------------------------------
 # date and time, ported from SQLite's date.c (the integer Julian-day algorithm)
 # so a value lands on the same day SQLite lands on, overflow and all.
@@ -922,6 +949,8 @@ SCALARS = {
     "sign": (_f_sign, 1, 1),
     "hex": (_f_hex, 1, 1),
     "quote": (_f_quote, 1, 1),
+    "char": (_f_char, 0, 999),
+    "unicode": (_f_unicode, 1, 1),
     "date": (_f_date, 0, 999),
     "time": (_f_time, 0, 999),
     "datetime": (_f_datetime, 0, 999),

@@ -469,6 +469,8 @@ class Database:
                 high = max(high, row[auto])
             new.append(tuple(row))
 
+        if getattr(stmt, 'upsert', None) is not None:
+            return self._insert_upsert(stmt, table, cols, new)
         if conflict == 'IGNORE':
             return self._insert_or_ignore(stmt, table, cols, new, known, high)
         if conflict == 'REPLACE':
@@ -558,10 +560,15 @@ class Database:
         """INSERT OR REPLACE: on a PK/UNIQUE collision, delete the old row first."""
         inserted = 0
         for row in new:
-            # NOT NULL violations still raise
+            # NOT NULL under REPLACE: if the column has a default, the NULL becomes that default;
+            # otherwise it raises (SQLite's rule for the REPLACE conflict action).
+            row = list(row)
             for i, c in enumerate(cols):
                 if c.not_null and row[i] is None:
-                    raise HollowError('NOT NULL constraint failed: %s.%s' % (stmt.table, c.name))
+                    if c.default is None:
+                        raise HollowError('NOT NULL constraint failed: %s.%s' % (stmt.table, c.name))
+                    row[i] = coerce(evaluate(c.default, EMPTY), affinity(c.type))
+            row = tuple(row)
             # find and delete conflicting rows
             to_delete = []
             for rowid, existing in self.storage.scan(table):
@@ -588,6 +595,76 @@ class Database:
             inserted += 1
         self._keys.pop(table, None)
         return Result(rowcount=inserted)
+
+    def _upsert_scope(self, table, cols):
+        """UPSERT's scope: a bare column (and table.col) is the existing row; excluded.col is
+        the row that would have been inserted. The wide row is existing + proposed."""
+        scope = Scope([(table, c.name) for c in cols], [affinity(c.type) for c in cols])
+        w = scope.width
+        for j, c in enumerate(cols):
+            # qualified only: a bare name stays the target table's, as SQLite requires
+            scope._by_qual[('excluded', c.name.lower())] = w + j
+            scope.affinity_at.append(affinity(c.type))
+            scope.collation_at.append(collation_of(c.type))
+        scope._aliases.add('excluded')
+        scope.width += len(cols)
+        scope.db = self
+        return scope
+
+    @staticmethod
+    def _upsert_hit(cols, content, row, target):
+        """Index into content of the first row that conflicts with row on the conflict target
+        (or, when target is None, on any PK/UNIQUE column), or None."""
+        tset = None if not target else {n.lower() for n in target}
+        unique = [i for i, c in enumerate(cols) if (c.unique or c.primary_key)
+                  and (tset is None or c.name.lower() in tset)]
+        for idx, (_rid, existing) in enumerate(content):
+            for i in unique:
+                coll = collation_of(cols[i].type)
+                if row[i] is not None and existing[i] is not None \
+                        and sort_key(fold(row[i], coll)) == sort_key(fold(existing[i], coll)):
+                    return idx
+        return None
+
+    def _insert_upsert(self, stmt, table, cols, new):
+        """INSERT ... ON CONFLICT ...: a row with no conflict is inserted; a conflict either does
+        nothing or updates the existing row from the proposed one (excluded.*)."""
+        up = stmt.upsert
+        affs = [affinity(c.type) for c in cols]
+        scope = self._upsert_scope(table, cols)
+        content = list(self.storage.scan(table))        # [(rowid, row)], updated as we go
+        ops, count = [], 0
+        for row in new:
+            idx = self._upsert_hit(cols, content, row, up.target)
+            if idx is None:                              # no conflict: a plain insert
+                ops.append(('insert', None, row))
+                content.append((None, row))
+                count += 1
+                continue
+            if up.action == 'NOTHING':
+                continue
+            rid, existing = content[idx]
+            env = RowEnv(scope, tuple(existing) + tuple(row))
+            if up.where is not None and not truthy(evaluate(up.where, env)):
+                continue
+            updated = list(existing)
+            for name, e in up.sets:
+                pos = self._position(stmt.table, cols, name)
+                updated[pos] = coerce(evaluate(e, env), affs[pos])
+            updated = tuple(updated)
+            ops.append(('update', rid, updated))
+            content[idx] = (rid, updated)
+            count += 1
+        final = [r for _, r in content]
+        self._check(stmt.table, cols, final)             # NOT NULL / UNIQUE on the result, before writing
+        self._check_indexes(stmt.table, cols, final)
+        self._keys.pop(table, None)
+        for kind, rid, row in ops:
+            if kind == 'insert':
+                self.storage.insert(table, row)
+            else:
+                self.storage.update(table, rid, row)
+        return Result(rowcount=count)
 
     def _update(self, stmt):
         table = stmt.table.lower()

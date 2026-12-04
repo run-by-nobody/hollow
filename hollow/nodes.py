@@ -40,7 +40,12 @@ Release = _node('Release', 'name')
 AlterTable = _node('AlterTable', 'name action arg1 arg2')
 # action: 'ADD' (arg1: ColumnDef), 'RENAME' (arg1: new table name),
 #         'RENAME COLUMN' (arg1: old name, arg2: new name)
-Insert = _node('Insert', 'table columns rows select conflict')
+Insert = _node('Insert', 'table columns rows select conflict upsert')
+# upsert: an Upsert node for INSERT ... ON CONFLICT ..., else None
+Upsert = _node('Upsert', 'target action sets where')
+# target: the conflict-target column names (or None for a bare ON CONFLICT);
+# action: 'NOTHING' or 'UPDATE'; sets: [(column, expr)]; where: the DO UPDATE ... WHERE expr, or None.
+# In the SET and WHERE expressions, a bare column is the existing row, 'excluded.col' the row that would insert.
 Update = _node('Update', 'table sets where')
 Delete = _node('Delete', 'table where')
 Select = _node('Select', 'items from_ where group_by having order_by limit offset distinct')

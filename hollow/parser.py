@@ -229,19 +229,51 @@ class Parser:
             while self.op(','):
                 columns.append(self.ident())
             self.expect_op(')')
+        rows, select = None, None
         if self.kw('DEFAULT', 'VALUES'):
-            return N.Insert(table, columns, 'DEFAULT', None, conflict)
-        if self.kw('SELECT'):
-            return N.Insert(table, columns, None, self.select(), conflict)
-        self.expect_kw('VALUES')
-        rows = []
-        while True:
-            self.expect_op('(')
-            rows.append(self.expr_list())
+            rows = 'DEFAULT'
+        elif self.kw('SELECT'):
+            select = self.select()
+        else:
+            self.expect_kw('VALUES')
+            rows = []
+            while True:
+                self.expect_op('(')
+                rows.append(self.expr_list())
+                self.expect_op(')')
+                if not self.op(','):
+                    break
+        upsert = self.upsert() if self.kw('ON') else None
+        return N.Insert(table, columns, rows, select, conflict, upsert)
+
+    def upsert(self):
+        """ON CONFLICT [ (col, ...) [WHERE expr] ] DO { NOTHING | UPDATE SET a = e, ... [WHERE expr] }.
+        The 'ON' keyword is already consumed."""
+        if not self.word('CONFLICT'):
+            raise self.error()
+        target = None
+        if self.op('('):
+            target = [self.ident()]
+            while self.op(','):
+                target.append(self.ident())
             self.expect_op(')')
+            if self.kw('WHERE'):      # partial-index predicate: parsed, not used
+                self.expr()
+        if not self.word('DO'):
+            raise self.error()
+        if self.word('NOTHING'):
+            return N.Upsert(target, 'NOTHING', None, None)
+        self.expect_kw('UPDATE')
+        self.expect_kw('SET')
+        sets = []
+        while True:
+            col = self.ident()
+            self.expect_op('=')
+            sets.append((col, self.expr()))
             if not self.op(','):
                 break
-        return N.Insert(table, columns, rows, None, conflict)
+        where = self.expr() if self.kw('WHERE') else None
+        return N.Upsert(target, 'UPDATE', sets, where)
 
     def update(self):
         table = self.ident()

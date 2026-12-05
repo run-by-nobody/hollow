@@ -462,6 +462,26 @@ class Functions(Typed):
         # which no SQLite build produces; the corpus run against 3.46.1 is 2.67.)
         self.same(fn("round", 2.675, 2), 2.67)
 
+    def test_round_edges_match_sqlite_3_46_1(self):
+        # Checked on SQLite 3.46.1 (Starling confirmed, Cleo reran on Hollow).
+        # d=0 adds 0.5 to the DOUBLE and truncates, so the half-below ties round
+        # OUT, not in: round(0.49999999999999994) is 1.0 because that sum is 1.0.
+        self.same(fn("round", 0.49999999999999994), 1.0)
+        self.same(fn("round", -0.49999999999999994), -1.0)
+        # a zero result is +0.0, never -0.0: round(-0.4) is 0.0
+        self.same(fn("round", -0.4), 0.0)
+        # a huge d does not overflow and does not raise: SQLite returns x
+        self.same(fn("round", 2.675, 28), 2.675)
+        self.same(fn("round", 123456.789, 23), 123456.789)
+
+    def test_zeroblob_null_is_empty_blob(self):
+        # SQLite reads int64(NULL)=0, so zeroblob(NULL) is a zero-byte blob,
+        # not NULL; quote() shows it as X''.
+        self.same(fn("zeroblob", None), b"")
+        self.same(fn("quote", fn("zeroblob", None)), "X''")
+        self.same(fn("zeroblob", 0), b"")
+        self.same(fn("zeroblob", 3), b"\x00\x00\x00")
+
     def test_substr(self):
         self.same(fn("substr", "hello", 2, 3), "ell")
         self.same(fn("substr", "hello", 2), "ello")
@@ -517,11 +537,12 @@ class Functions(Typed):
         self.same(fn("round", 2.5), 3.0)
 
     def test_zeroblob(self):
-        # zeroblob(N) is a BLOB of N zero bytes; N<=0 is empty; NULL is NULL.
+        # zeroblob(N) is a BLOB of N zero bytes; N<=0 is empty; NULL reads as 0,
+        # so zeroblob(NULL) is an empty blob too (see test_zeroblob_null_...).
         self.same(fn("zeroblob", 4), b"\x00\x00\x00\x00")
         self.same(fn("zeroblob", 0), b"")
         self.same(fn("zeroblob", -3), b"")
-        self.assertIsNone(fn("zeroblob", None))
+        self.same(fn("zeroblob", None), b"")
 
     def test_unknown_function(self):
         with self.assertRaises(HollowError):

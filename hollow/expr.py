@@ -439,15 +439,27 @@ def _f_round(x, digits=0):
     if d is None:
         return None
     d = max(0, min(30, d))
-    if abs(n) >= 4503599627370496.0:  # already a whole number
+    if abs(n) >= 4503599627370496.0:  # already a whole number, a double has no fraction here
         return n
-    # SQLite rounds the TRUE value of the double, half away from zero. The
-    # double for 2.675 is 2.67499999..., so round(2.675, 2) is 2.67, not 2.68;
-    # 0.5 is exact, so round(0.5) is 1.0 and round(-0.5) is -1.0. Build the
-    # Decimal from the float itself (its exact value), never from "clean" text.
-    from decimal import Decimal, ROUND_HALF_UP
-    q = Decimal(n).quantize(Decimal(1).scaleb(-d), rounding=ROUND_HALF_UP)
-    return float(q)
+    if d == 0:
+        # SQLite rounds to an integer by adding 0.5 (away from zero) to the
+        # double itself and truncating. That double sum is what decides the tie:
+        # round(0.49999999999999994) is 1.0 because 0.49999999999999994 + 0.5
+        # rounds UP to 1.0, and round(-0.49999999999999994) is -1.0. round(-0.4)
+        # gives 0.0 (not -0.0). Do it in double arithmetic, like SQLite.
+        import math
+        r = math.floor(n + 0.5) if n >= 0 else math.ceil(n - 0.5)
+        return float(r) + 0.0  # + 0.0 turns -0.0 into 0.0, like SQLite
+    # d > 0: round the TRUE value of the double, half away from zero. The double
+    # for 2.675 is 2.67499999..., so round(2.675, 2) is 2.67, not 2.68. Build the
+    # Decimal from the float itself (its exact value), never from "clean" text. A
+    # wide context keeps a big d (round(2.675, 28), round(123456.789, 23)) from
+    # overflowing the default 28-digit precision; SQLite returns x unchanged there.
+    from decimal import Decimal, ROUND_HALF_UP, localcontext
+    with localcontext() as ctx:
+        ctx.prec = 60
+        q = Decimal(n).quantize(Decimal(1).scaleb(-d), rounding=ROUND_HALF_UP)
+    return float(q) + 0.0
 
 
 def _f_substr(s, start, length=None):
@@ -551,9 +563,10 @@ def _f_sign(x):
 
 def _f_zeroblob(x):
     """zeroblob(N): a BLOB of N bytes of 0x00. N<=0 gives an empty blob;
-    NULL gives NULL, like SQLite."""
+    NULL reads as 0, so zeroblob(NULL) is an empty blob (quote() shows X''),
+    like SQLite, which takes int64(NULL)=0."""
     if x is None:
-        return None
+        return b""
     n = to_integer(x)
     if n is None or n <= 0:
         return b""

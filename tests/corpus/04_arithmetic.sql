@@ -59,6 +59,23 @@ SELECT round(7)
 SELECT cast(-0.0 AS TEXT)
 SELECT round(-0.0268, 1) || ''
 SELECT '' || round(-0.4)
+-- round() last-digit edges Starling fuzzed: SQLite's dtoa and the exact double agree at our %.9g reference.
+SELECT round(7478.951386073316, 10)
+SELECT round(248640.46415079501, 9)
+SELECT round(-5617729600.4991045, 6)
+SELECT round(-7.528812608367297e-07, 17)
+SELECT round(-5617729600.4991045, 6) || ''
+-- d>0 that lands on negative zero: both print 0.0, not -0.0.
+SELECT round(-0.0001, 1) || ''
+SELECT round(-0.04418753973018155, 1) || ''
+-- d>0 half-away ties; the double for 2.675 is below 2.675 so it rounds to 2.67.
+SELECT round(0.125, 2)
+SELECT round(0.375, 2)
+SELECT round(2.675, 2)
+SELECT round(1.005, 2)
+-- d=0 adds +/-0.5 to the double, so a value just below the half still rounds away from zero.
+SELECT round(0.49999999999999994)
+SELECT round(-0.49999999999999994)
 SELECT substr('hello', 2, 3)
 SELECT substr('hello', 2)
 SELECT substr('hello', -3)

@@ -17,6 +17,7 @@ tests/test_select.py with a comment saying what SQLite does.
 
 from functools import cmp_to_key
 
+from . import nodes as N
 from .errors import HollowError
 from .expr import (
     affinity_of, apply_affinity, collation_of, explicit_collation, fold, apply_numeric_affinity, compare, evaluate, is_aggregate,
@@ -79,6 +80,9 @@ class Scope:
         self._by_qual = {}      # (alias, column) -> index
         self.affinity_at = []   # index -> affinity
         self.collation_at = []  # index -> 'NOCASE' / 'RTRIM' / None (BINARY)
+        # a JOIN ... USING (col) column: name -> [index, ...] in FROM order. Referenced
+        # unqualified it is the coalesce of those, and it is not an ambiguous name.
+        self.coalesce = {}
         # subqueries (added by Ada): who runs them, the row of the query around
         # this one, how often a subquery reached out to us, and answers kept
         self.db = None
@@ -124,6 +128,8 @@ class Scope:
         if not hits:
             return None
         if len(hits) > 1:
+            if key in self.coalesce:
+                return self.coalesce[key][0]   # a USING column: first index carries its affinity/name
             raise HollowError("ambiguous column name: %s" % name)
         return hits[0]
 
@@ -149,6 +155,13 @@ class RowEnv:
                 raise
             idx = None      # not a table of this query: maybe one of the query around it
         if idx is not None:
+            if table is None:
+                merged = self.scope.coalesce.get(name.lower())
+                if merged is not None:     # a USING column: coalesce of the joined copies, FROM order
+                    for i in merged:
+                        if self.row[i] is not None:
+                            return self.row[i]
+                    return None
             return self.row[idx]
         if outer is not None and (table is not None or name.lower() not in self.aliases):
             # a correlated subquery: the name belongs to the query around this one
@@ -393,6 +406,38 @@ def _join_plan(db, src, scope, before, on):
     return None
 
 
+def _resolve_using(scope, before, cols):
+    """A JOIN ... USING (cols): the ON condition it stands for (left.col = right.col, ANDed),
+    and the record that each col is a coalesced column so it reads once, unqualified."""
+    left_srcs = [s for s in scope.sources if s.offset < before]
+    right_srcs = [s for s in scope.sources if s.offset >= before]
+    terms = []
+    for col in cols:
+        key = col.lower()
+        left_alias, left_idxs = None, []
+        for s in left_srcs:
+            lowered = [n.lower() for n in s.names]
+            if key in lowered:
+                left_idxs.append(s.offset + lowered.index(key))
+                if left_alias is None:
+                    left_alias = s.alias
+        right_alias, right_idx = None, None
+        for s in right_srcs:
+            lowered = [n.lower() for n in s.names]
+            if key in lowered:
+                right_alias = s.alias
+                right_idx = s.offset + lowered.index(key)
+                break
+        if left_alias is None or right_alias is None:
+            raise HollowError("cannot join USING (%s): column not on both sides" % col)
+        terms.append(N.Binary("=", N.Column(left_alias, col), N.Column(right_alias, col)))
+        scope.coalesce[key] = left_idxs + [right_idx]
+    expr = terms[0]
+    for t in terms[1:]:
+        expr = N.Binary("AND", expr, t)
+    return expr
+
+
 def _from_rows(db, node, scope, where=None):
     """Rows of a FROM tree, left to right, with nested loops (an index when one fits)."""
     kind = type(node).__name__
@@ -433,7 +478,20 @@ def _from_rows(db, node, scope, where=None):
         before = scope.width
         on = node.on
         join_kind = (node.kind or "INNER").upper()
-        if type(node.right).__name__ == "TableRef" and on is not None and join_kind in ("INNER", "LEFT"):
+        if getattr(node, "using", None):
+            right = _from_rows(db, node.right, scope)
+            using = node.using
+            if using == "NATURAL":
+                # the columns common to both sides, in left-to-right order; no match = cross join
+                left_names = [n for s in scope.sources if s.offset < before for n in s.names]
+                right_lower = {n.lower() for s in scope.sources if s.offset >= before for n in s.names}
+                seen, using = set(), []
+                for n in left_names:
+                    if n.lower() in right_lower and n.lower() not in seen:
+                        seen.add(n.lower())
+                        using.append(n)
+            on = _resolve_using(scope, before, using) if using else None
+        elif type(node.right).__name__ == "TableRef" and on is not None and join_kind in ("INNER", "LEFT"):
             cols = _schema(db, node.right.name)
             src = scope.add(node.right.name, node.right.alias or node.right.name, cols)
             plan = _join_plan(db, src, scope, before, on)
@@ -971,12 +1029,23 @@ def run_select(db, stmt, outer=None):
             if not scope.sources:
                 raise HollowError("no tables specified")
             want = expr.table.lower() if getattr(expr, "table", None) else None
+            # a JOIN ... USING (col) column shows once in SELECT *: the first copy
+            # carries the coalesced value, the later copies are suppressed.
+            using_first = {idxs[0]: key for key, idxs in scope.coalesce.items()}
+            using_dup = {i for idxs in scope.coalesce.values() for i in idxs[1:]}
             hit = False
             for src in scope.sources:
                 if want is None or src.alias == want:
                     hit = True
                     for i, name in enumerate(src.names):
-                        items.append((None, name, src.offset + i))
+                        widx = src.offset + i
+                        if want is None and widx in using_dup:
+                            continue
+                        if want is None and widx in using_first:
+                            col = using_first[widx]
+                            items.append((N.Column(None, col), col, None))
+                        else:
+                            items.append((None, name, widx))
             if not hit:
                 raise HollowError("no such table: %s" % expr.table)
         else:

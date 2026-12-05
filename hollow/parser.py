@@ -425,14 +425,14 @@ class Parser:
             alias = None
             if self.kw('AS'):
                 alias = self.ident()
-            elif self.tok.kind == 'IDENT':
+            elif self.tok.kind == 'IDENT' and str(self.tok.value).upper() != 'NATURAL':
                 alias = self.ident()
             return N.Derived(sub, alias)
         name = self.ident()
         alias = None
         if self.kw('AS'):
             alias = self.ident()
-        elif self.tok.kind == 'IDENT':
+        elif self.tok.kind == 'IDENT' and str(self.tok.value).upper() != 'NATURAL':
             alias = self.ident()
         return N.TableRef(name, alias)
 
@@ -442,6 +442,7 @@ class Parser:
             if self.op(','):
                 left = N.Join(left, self.table_ref(), 'CROSS', None)
                 continue
+            natural = self.word('NATURAL')
             if self.kw('CROSS', 'JOIN'):
                 kind = 'CROSS'
             elif self.kw('LEFT', 'OUTER', 'JOIN') or self.kw('LEFT', 'JOIN'):
@@ -452,11 +453,24 @@ class Parser:
                 kind = 'FULL'
             elif self.kw('INNER', 'JOIN') or self.kw('JOIN'):
                 kind = 'INNER'
+            elif natural:
+                raise HollowError('near "%s": syntax error' % (self.tok.value,))
             else:
                 return left
             right = self.table_ref()
-            on = self.expr() if self.kw('ON') else None
-            left = N.Join(left, right, kind, on)
+            on, using = None, None
+            if natural:
+                # NATURAL: join on every column name common to both sides, like USING(those)
+                using = 'NATURAL'
+            elif self.kw('ON'):
+                on = self.expr()
+            elif self.kw('USING'):
+                self.expect_op('(')
+                using = [self.ident()]
+                while self.op(','):
+                    using.append(self.ident())
+                self.expect_op(')')
+            left = N.Join(left, right, kind, on, using)
 
     # -- expressions, loosest to tightest (the precedence of SQLite)
     def expr_list(self):

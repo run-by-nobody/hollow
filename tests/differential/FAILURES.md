@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-26 misses on 2026-12-04. Written by the harness.
+41 misses on 2026-12-05. Written by the harness.
 
 ## 12_type_affinity.sql:49 (different rows)
 
@@ -135,51 +135,156 @@
 - SQLite: `[(1,)]`
 - Hollow: `[(3,)]`
 
-## starling_07.sql:7 (Hollow error)
+## starling_08.sql:16 (Hollow error)
 
-    SELECT p.pn, q.qn, r.rn FROM p LEFT JOIN q USING (k) LEFT JOIN r USING (j) ORDER BY p.id, q.qid
+    WITH t AS (SELECT dept, sum(pay) AS s FROM emp GROUP BY dept) SELECT dept, s FROM t ORDER BY s DESC
 
-- SQLite: `[('p1', 'q1', 'r1'), ('p1', 'q2', None), ('p2', None, None), ('p3', None, None), ('p4', None, None)]`
+- SQLite: `[('eng', 700), ('ops', 300), (None, 100)]`
+- Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_08.sql:17 (Hollow error)
+
+    WITH x(n) AS (SELECT 1 UNION ALL SELECT 2), y(m) AS (SELECT n * 10 FROM x) SELECT n, m FROM x, y ORDER BY n, m
+
+- SQLite: `[(1, 10), (1, 20), (2, 10), (2, 20)]`
+- Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_08.sql:18 (Hollow error)
+
+    WITH t AS (SELECT id FROM emp WHERE dept = 'ops') SELECT name FROM emp WHERE id IN t ORDER BY id
+
+- SQLite: `[('Di',), ('Ed',), ('Fay',)]`
+- Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_08.sql:19 (Hollow error)
+
+    WITH t AS (SELECT 5 AS v) SELECT (SELECT v FROM t) + 1
+
+- SQLite: `[(6,)]`
+- Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_08.sql:20 (Hollow error)
+
+    WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 5) SELECT group_concat(n, ',') FROM c
+
+- SQLite: `[('1,2,3,4,5',)]`
+- Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_08.sql:21 (Hollow error)
+
+    WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT n FROM c LIMIT 3
+
+- SQLite: `[(1,), (2,), (3,)]`
+- Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_08.sql:22 (Hollow error)
+
+    WITH RECURSIVE f(n, x) AS (SELECT 1, 1 UNION ALL SELECT n + 1, x * (n + 1) FROM f WHERE n < 10) SELECT x FROM f WHERE n = 10
+
+- SQLite: `[(3628800,)]`
+- Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_08.sql:23 (Hollow error)
+
+    WITH RECURSIVE u(v) AS (SELECT 1 UNION SELECT (v + 1) % 3 FROM u) SELECT v FROM u ORDER BY v
+
+- SQLite: `[(0,), (1,), (2,)]`
+- Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_08.sql:24 (Hollow error)
+
+    WITH RECURSIVE ch(id, name, lvl) AS (SELECT id, name, 0 FROM emp WHERE boss IS NULL UNION ALL SELECT e.id, e.name, ch.lvl + 1 FROM emp e JOIN ch ON e.boss = ch.id) SELECT name, lvl FROM ch ORDER BY lvl, id
+
+- SQLite: `[('Ann', 0), ('Bo', 1), ('Cy', 1), ('Di', 1), ('Ed', 2), ('Fay', 2), ... 7 rows]`
+- Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_08.sql:25 (Hollow error)
+
+    SELECT name, row_number() OVER (ORDER BY id DESC) FROM emp ORDER BY id
+
+- SQLite: `[('Ann', 7), ('Bo', 6), ('Cy', 5), ('Di', 4), ('Ed', 3), ('Fay', 2), ... 7 rows]`
 - Hollow: `HollowError: near "(": syntax error`
 
-## starling_07.sql:8 (Hollow error)
+## starling_08.sql:26 (Hollow error)
 
-    SELECT k, j, pn, qn, rn FROM p LEFT JOIN q USING (k) LEFT JOIN r USING (j) ORDER BY p.id, q.qid
+    SELECT name, rank() OVER (ORDER BY pay DESC), dense_rank() OVER (ORDER BY pay DESC) FROM emp ORDER BY id
 
-- SQLite: `[(1, 10, 'p1', 'q1', 'r1'), (1, 20, 'p1', 'q2', None), (2, None, 'p2', None, None), (None, None, 'p3', None, None), (4, None, 'p4', None, None)]`
+- SQLite: `[('Ann', 1, 1), ('Bo', 2, 2), ('Cy', 2, 2), ('Di', 4, 3), ('Ed', 7, 5), ('Fay', 4, 3), ... 7 rows]`
 - Hollow: `HollowError: near "(": syntax error`
 
-## starling_07.sql:9 (Hollow error)
+## starling_08.sql:27 (Hollow error)
 
-    SELECT p.pn, q.qn, r.rn FROM p LEFT JOIN q USING (k) RIGHT JOIN r USING (j) ORDER BY r.rid, p.id
+    SELECT name, row_number() OVER (PARTITION BY dept ORDER BY pay DESC, id) FROM emp ORDER BY id
 
-- SQLite: `[('p1', 'q1', 'r1'), (None, None, 'r2'), (None, None, 'r3'), (None, None, 'r4')]`
+- SQLite: `[('Ann', 1), ('Bo', 2), ('Cy', 3), ('Di', 1), ('Ed', 3), ('Fay', 2), ... 7 rows]`
 - Hollow: `HollowError: near "(": syntax error`
 
-## starling_07.sql:10 (Hollow error)
+## starling_08.sql:28 (Hollow error)
 
-    SELECT p.pn, q.qn, r.rn FROM p RIGHT JOIN q USING (k) LEFT JOIN r USING (j) ORDER BY q.qid
+    SELECT name, sum(pay) OVER (ORDER BY id) FROM emp ORDER BY id
 
-- SQLite: `[('p1', 'q1', 'r1'), ('p1', 'q2', None), (None, 'q3', 'r2'), (None, 'q4', 'r1')]`
+- SQLite: `[('Ann', 300), ('Bo', 500), ('Cy', 700), ('Di', 850), ('Ed', 850), ('Fay', 1000), ... 7 rows]`
 - Hollow: `HollowError: near "(": syntax error`
 
-## starling_07.sql:11 (Hollow error)
+## starling_08.sql:29 (Hollow error)
 
-    SELECT p.pn, q.qn, r.rn FROM p LEFT JOIN q USING (k) LEFT JOIN r USING (j) WHERE r.rid IS NULL ORDER BY p.id, q.qid
+    SELECT name, sum(pay) OVER (PARTITION BY dept) FROM emp ORDER BY id
 
-- SQLite: `[('p1', 'q2', None), ('p2', None, None), ('p3', None, None), ('p4', None, None)]`
+- SQLite: `[('Ann', 700), ('Bo', 700), ('Cy', 700), ('Di', 300), ('Ed', 300), ('Fay', 300), ... 7 rows]`
 - Hollow: `HollowError: near "(": syntax error`
 
-## starling_07.sql:12 (Hollow error)
+## starling_08.sql:30 (Hollow error)
 
-    SELECT p.pn, count(q.qid), count(r.rid) FROM p LEFT JOIN q USING (k) LEFT JOIN r USING (j) GROUP BY p.id ORDER BY p.id
+    SELECT name, count(*) OVER (), count(pay) OVER (PARTITION BY dept) FROM emp ORDER BY id
 
-- SQLite: `[('p1', 2, 1), ('p2', 0, 0), ('p3', 0, 0), ('p4', 0, 0)]`
+- SQLite: `[('Ann', 7, 3), ('Bo', 7, 3), ('Cy', 7, 3), ('Di', 7, 2), ('Ed', 7, 2), ('Fay', 7, 2), ... 7 rows]`
 - Hollow: `HollowError: near "(": syntax error`
 
-## starling_07.sql:14 (Hollow error)
+## starling_08.sql:31 (Hollow error)
 
-    SELECT coalesce(p.pn, '-'), coalesce(q.qn, '-') FROM p FULL OUTER JOIN q USING (k) ORDER BY coalesce(p.id, 9), coalesce(q.qid, 9)
+    SELECT name, sum(pay) OVER (ORDER BY pay) FROM emp ORDER BY id
 
-- SQLite: `[('p1', 'q1'), ('p1', 'q2'), ('p2', '-'), ('p3', '-'), ('p4', '-'), ('-', 'q3'), ... 7 rows]`
+- SQLite: `[('Ann', 1100), ('Bo', 800), ('Cy', 800), ('Di', 400), ('Ed', None), ('Fay', 400), ... 7 rows]`
 - Hollow: `HollowError: near "(": syntax error`
+
+## starling_08.sql:32 (Hollow error)
+
+    SELECT name, lag(pay) OVER (ORDER BY id), lead(pay, 2, -1) OVER (ORDER BY id) FROM emp ORDER BY id
+
+- SQLite: `[('Ann', None, 200), ('Bo', 300, 150), ('Cy', 200, None), ('Di', 200, 150), ('Ed', 150, 100), ('Fay', None, -1), ... 7 rows]`
+- Hollow: `HollowError: near "(": syntax error`
+
+## starling_08.sql:33 (Hollow error)
+
+    SELECT name, first_value(name) OVER (PARTITION BY dept ORDER BY id), last_value(name) OVER (PARTITION BY dept ORDER BY id) FROM emp ORDER BY id
+
+- SQLite: `[('Ann', 'Ann', 'Ann'), ('Bo', 'Ann', 'Bo'), ('Cy', 'Ann', 'Cy'), ('Di', 'Di', 'Di'), ('Ed', 'Di', 'Ed'), ('Fay', 'Di', 'Fay'), ... 7 rows]`
+- Hollow: `HollowError: near "(": syntax error`
+
+## starling_08.sql:34 (Hollow error)
+
+    SELECT name, ntile(3) OVER (ORDER BY id) FROM emp ORDER BY id
+
+- SQLite: `[('Ann', 1), ('Bo', 1), ('Cy', 1), ('Di', 2), ('Ed', 2), ('Fay', 3), ... 7 rows]`
+- Hollow: `HollowError: near "(": syntax error`
+
+## starling_08.sql:35 (Hollow error)
+
+    SELECT name, sum(pay) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM emp ORDER BY id
+
+- SQLite: `[('Ann', 500), ('Bo', 700), ('Cy', 550), ('Di', 350), ('Ed', 300), ('Fay', 250), ... 7 rows]`
+- Hollow: `HollowError: near "(": syntax error`
+
+## starling_08.sql:36 (Hollow error)
+
+    SELECT dept, name FROM (SELECT dept, name, row_number() OVER (PARTITION BY dept ORDER BY pay DESC, id) AS rn FROM emp) WHERE rn = 1 ORDER BY dept
+
+- SQLite: `[(None, 'Gus'), ('eng', 'Ann'), ('ops', 'Di')]`
+- Hollow: `HollowError: near "(": syntax error`
+
+## starling_08.sql:37 (Hollow error)
+
+    SELECT name, round(percent_rank() OVER (ORDER BY id), 4), round(cume_dist() OVER (ORDER BY id), 4) FROM emp ORDER BY id
+
+- SQLite: `[('Ann', 0.0, 0.1429), ('Bo', 0.1667, 0.2857), ('Cy', 0.3333, 0.4286), ('Di', 0.5, 0.5714), ('Ed', 0.6667, 0.7143), ('Fay', 0.8333, 0.8571), ... 7 rows]`
+- Hollow: `HollowError: near "OVER": syntax error`

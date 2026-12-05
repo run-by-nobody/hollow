@@ -62,7 +62,7 @@ SelectItem = _node('SelectItem', 'expr alias text')      # text: the expression 
 Star = _node('Star', 'table')
 TableRef = _node('TableRef', 'name alias')
 Derived = _node('Derived', 'select alias')               # FROM (SELECT ...) [AS] alias; alias may be None
-Join = _node('Join', 'left right kind on')                # kind: INNER, LEFT, CROSS
+Join = _node('Join', 'left right kind on using')          # kind: INNER, LEFT, RIGHT, FULL, CROSS; using: [col, ...] shared by USING, else None
 OrderItem = _node('OrderItem', 'expr desc nulls')   # nulls: 'first', 'last', or None (SQLite default)
 
 # expressions

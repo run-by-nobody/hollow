@@ -102,6 +102,7 @@ class Database:
         handler = {
             N.Select: lambda s: run_select(self, s),
             N.Compound: lambda s: run_select(self, s),
+            N.With: self._with,
             N.CreateTable: self._create,
             N.DropTable: self._drop,
             N.CreateIndex: self._create_index,
@@ -118,9 +119,36 @@ class Database:
         }[type(stmt)]
         result = handler(stmt)
         # outside BEGIN ... COMMIT every statement is its own transaction
-        if not isinstance(stmt, (N.Select, N.Compound)) and not self.storage.in_transaction:
+        if not isinstance(stmt, (N.Select, N.Compound, N.With)) and not self.storage.in_transaction:
             self.storage.commit()
         return result
+
+    def _with(self, stmt):
+        """Run a WITH query. Each CTE is run once into a named frame of rows; a later CTE and
+        the main query (and their subqueries) see it as a table. Non-recursive only for now."""
+        if stmt.recursive:
+            raise HollowError("WITH RECURSIVE is not supported yet")
+        stack = getattr(self, "_cte_stack", None)
+        if stack is None:
+            stack = self._cte_stack = []
+        frame = {}
+        stack.append(frame)
+        try:
+            for cte in stmt.ctes:
+                res = run_select(self, cte.select)
+                if cte.columns is not None:
+                    if len(cte.columns) != len(res.columns):
+                        raise HollowError(
+                            "table %s has %d values for %d columns"
+                            % (cte.name, len(res.columns), len(cte.columns)))
+                    names = list(cte.columns)
+                else:
+                    names = list(res.columns)
+                frame[cte.name.lower()] = (names, list(res.affinities),
+                                           [tuple(r) for r in res.rows])
+            return run_select(self, stmt.query)
+        finally:
+            stack.pop()
 
     # -- transactions (storage does the work: begin / commit / rollback, by Boris)
     def _begin(self, stmt):

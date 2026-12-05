@@ -261,6 +261,21 @@ def _scan(db, table):
     return [row for _rowid, row in db.storage.scan(table.lower())]
 
 
+def _cte_lookup(db, name):
+    """A WITH clause makes a name a table for the duration of its query. The executor keeps a
+    stack of frames; the innermost that has the name wins. Returns (names, affinities, rows)
+    or None when the name is not a CTE here."""
+    stack = getattr(db, "_cte_stack", None)
+    if not stack:
+        return None
+    key = name.lower()
+    for frame in reversed(stack):
+        hit = frame.get(key)
+        if hit is not None:
+            return hit
+    return None
+
+
 # --------------------------------------------------------------------------
 # indexes (Ada, 27 Nov). An index only chooses WHICH rows are read: WHERE and ON are
 # still evaluated on every row it returns, so it can never add a row. It must never
@@ -442,6 +457,11 @@ def _from_rows(db, node, scope, where=None):
     """Rows of a FROM tree, left to right, with nested loops (an index when one fits)."""
     kind = type(node).__name__
     if kind == "TableRef":
+        cte = _cte_lookup(db, node.name)
+        if cte is not None:
+            names, affs, cte_rows = cte
+            scope.add(None, node.alias or node.name, names, affs)
+            return [tuple(r) for r in cte_rows]
         cols = _schema(db, node.name)
         src = scope.add(node.name, node.alias or node.name, cols)
         width = len(cols)

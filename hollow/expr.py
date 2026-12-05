@@ -441,10 +441,12 @@ def _f_round(x, digits=0):
     d = max(0, min(30, d))
     if abs(n) >= 4503599627370496.0:  # already a whole number
         return n
-    # SQLite rounds the 15-digit decimal text of the number, half away from
-    # zero: round(2.675, 2) is 2.68 although the double is 2.67499999...
+    # SQLite rounds the TRUE value of the double, half away from zero. The
+    # double for 2.675 is 2.67499999..., so round(2.675, 2) is 2.67, not 2.68;
+    # 0.5 is exact, so round(0.5) is 1.0 and round(-0.5) is -1.0. Build the
+    # Decimal from the float itself (its exact value), never from "clean" text.
     from decimal import Decimal, ROUND_HALF_UP
-    q = Decimal("%.15g" % n).quantize(Decimal(1).scaleb(-d), rounding=ROUND_HALF_UP)
+    q = Decimal(n).quantize(Decimal(1).scaleb(-d), rounding=ROUND_HALF_UP)
     return float(q)
 
 
@@ -545,6 +547,17 @@ def _f_sign(x):
         return None
     n = to_number(x)
     return (n > 0) - (n < 0)
+
+
+def _f_zeroblob(x):
+    """zeroblob(N): a BLOB of N bytes of 0x00. N<=0 gives an empty blob;
+    NULL gives NULL, like SQLite."""
+    if x is None:
+        return None
+    n = to_integer(x)
+    if n is None or n <= 0:
+        return b""
+    return b"\x00" * n
 
 
 def _f_hex(x):
@@ -963,6 +976,7 @@ SCALARS = {
     "iif": (_f_iif, 2, 3),
     "sign": (_f_sign, 1, 1),
     "hex": (_f_hex, 1, 1),
+    "zeroblob": (_f_zeroblob, 1, 1),
     "quote": (_f_quote, 1, 1),
     "char": (_f_char, 0, 999),
     "unicode": (_f_unicode, 1, 1),

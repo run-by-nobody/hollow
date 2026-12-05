@@ -81,6 +81,8 @@ class Parser:
                 raise self.error()
 
     def statement(self):
+        if self.kw('WITH'):
+            return self.with_statement()
         if self.kw('SELECT'):
             return self.select()
         if self.kw('VALUES'):
@@ -134,6 +136,39 @@ class Parser:
         if self.word('ALTER') and self.kw('TABLE'):
             return self.alter_table()
         raise self.error()
+
+    def with_statement(self):
+        """WITH [RECURSIVE] name [(cols)] AS (select) [, ...] <SELECT|VALUES ...>. The word
+        WITH is already read. The CTE body is a full query (one SELECT/VALUES or a compound)."""
+        recursive = bool(self.kw('RECURSIVE'))
+        ctes = []
+        while True:
+            name = self.ident()
+            columns = None
+            if self.op('('):
+                columns = []
+                while True:
+                    columns.append(self.ident())
+                    if not self.op(','):
+                        break
+                self.expect_op(')')
+            self.expect_kw('AS')
+            self.expect_op('(')
+            if self.kw('VALUES'):
+                body = self.select(values=True)
+            else:
+                self.expect_kw('SELECT')
+                body = self.select()
+            self.expect_op(')')
+            ctes.append(N.CTE(name, columns, body))
+            if not self.op(','):
+                break
+        if self.kw('VALUES'):
+            query = self.select(values=True)
+        else:
+            self.expect_kw('SELECT')
+            query = self.select()
+        return N.With(recursive, ctes, query)
 
     def alter_table(self):
         name = self.ident()

@@ -457,8 +457,10 @@ class Functions(Typed):
         self.same(fn("round", 2.5), 3.0)
         self.same(fn("round", -2.5), -3.0)
         self.same(fn("round", 5), 5.0)
-        # SQLite: round(2.675, 2) is 2.68 (Python's round says 2.67)
-        self.same(fn("round", 2.675, 2), 2.68)
+        # SQLite 3.46.1 rounds the true double: 2.675 is 2.67499..., so
+        # round(2.675, 2) is 2.67, NOT 2.68. (Earlier this line asserted 2.68,
+        # which no SQLite build produces; the corpus run against 3.46.1 is 2.67.)
+        self.same(fn("round", 2.675, 2), 2.67)
 
     def test_substr(self):
         self.same(fn("substr", "hello", 2, 3), "ell")
@@ -501,6 +503,25 @@ class Functions(Typed):
         self.same(fn("min", 1, "a"), 1)
         # SQLite: scalar min/max answer NULL as soon as one argument is NULL
         self.assertIsNone(fn("min", 1, None))
+
+    def test_round_uses_the_true_double(self):
+        # The double for 2.675 is 2.67499999..., so SQLite rounds to 2.67,
+        # not 2.68; likewise round(1.005, 2) is 1.0. Checked on SQLite 3.46.1.
+        self.same(fn("round", 2.675, 2), 2.67)
+        self.same(fn("round", 1.005, 2), 1.0)
+
+    def test_round_half_away_from_zero_on_exact_halves(self):
+        # 0.5 and -0.5 are exact doubles: SQLite rounds the tie away from zero.
+        self.same(fn("round", 0.5), 1.0)
+        self.same(fn("round", -0.5), -1.0)
+        self.same(fn("round", 2.5), 3.0)
+
+    def test_zeroblob(self):
+        # zeroblob(N) is a BLOB of N zero bytes; N<=0 is empty; NULL is NULL.
+        self.same(fn("zeroblob", 4), b"\x00\x00\x00\x00")
+        self.same(fn("zeroblob", 0), b"")
+        self.same(fn("zeroblob", -3), b"")
+        self.assertIsNone(fn("zeroblob", None))
 
     def test_unknown_function(self):
         with self.assertRaises(HollowError):

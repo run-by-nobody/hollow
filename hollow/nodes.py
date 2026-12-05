@@ -50,6 +50,11 @@ Update = _node('Update', 'table sets where')
 Delete = _node('Delete', 'table where')
 Select = _node('Select', 'items from_ where group_by having order_by limit offset distinct')
 Compound = _node('Compound', 'op left right order_by limit offset')
+With = _node('With', 'recursive ctes query')
+# recursive: True for WITH RECURSIVE; ctes: [CTE] in written order (a later one may use an earlier);
+# query: the Select or Compound the WITH prefixes. A CTE name resolves as a table everywhere the
+# query (and its subqueries) can see a table.
+CTE = _node('CTE', 'name columns select')     # columns: [name, ...] renaming the output, or None
 # op: 'UNION', 'UNION ALL', 'INTERSECT', 'EXCEPT'; left: Select or Compound (they chain to the left),
 # right: Select. order_by / limit / offset are set on the outermost Compound only.
 

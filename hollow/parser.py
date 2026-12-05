@@ -446,6 +446,10 @@ class Parser:
                 kind = 'CROSS'
             elif self.kw('LEFT', 'OUTER', 'JOIN') or self.kw('LEFT', 'JOIN'):
                 kind = 'LEFT'
+            elif self.kw('RIGHT', 'OUTER', 'JOIN') or self.kw('RIGHT', 'JOIN'):
+                kind = 'RIGHT'
+            elif self.kw('FULL', 'OUTER', 'JOIN') or self.kw('FULL', 'JOIN'):
+                kind = 'FULL'
             elif self.kw('INNER', 'JOIN') or self.kw('JOIN'):
                 kind = 'INNER'
             else:
@@ -505,9 +509,17 @@ class Parser:
             elif self.kw('BETWEEN'):
                 left = self.between(left, False)
             elif self.kw('NOT', 'LIKE'):
-                left = N.Like(left, self.comparison(), True)
+                pat = self.comparison()
+                esc = self.comparison() if self.word('ESCAPE') else None
+                left = N.Like(left, pat, True, esc)
             elif self.kw('LIKE'):
-                left = N.Like(left, self.comparison(), False)
+                pat = self.comparison()
+                esc = self.comparison() if self.word('ESCAPE') else None
+                left = N.Like(left, pat, False, esc)
+            elif self.word('NOT', 'GLOB'):
+                left = N.Binary('NOT GLOB', left, self.comparison())
+            elif self.word('GLOB'):
+                left = N.Binary('GLOB', left, self.comparison())
             else:
                 return left
 
@@ -624,6 +636,14 @@ class Parser:
                 words.append(self.ident())
             self.expect_op(')')
             return N.Cast(e, ' '.join(words).upper())
+        if t.kind == 'KEYWORD' and t.value in ('LIKE', 'GLOB') \
+                and self.peek(1)[:2] == ('OP', '('):
+            # like(pattern, str[, escape]) / glob(pattern, str) used as a function
+            self.i += 1
+            self.expect_op('(')
+            args = [] if self.at_op(')') else self.expr_list()
+            self.expect_op(')')
+            return N.Func(t.value.lower(), args, False, False)
         if t.kind == 'IDENT':
             self.i += 1
             if self.op('('):

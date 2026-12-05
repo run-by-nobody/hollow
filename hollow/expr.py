@@ -379,7 +379,8 @@ def glob(value, pattern):
                 neg = body.startswith("^")
                 if neg:
                     body = body[1:]
-                body = body.replace("\\", "\\\\").replace("]", "\\]")
+                # '[' is escaped to avoid a 3.12+ "nested set" FutureWarning.
+                body = body.replace("\\", "\\\\").replace("]", "\\]").replace("[", "\\[")
                 out.append("[" + ("^" if neg else "") + body + "]")
                 i = j
         else:
@@ -928,7 +929,19 @@ def _f_strftime(fmt, *rest):
     return "".join(out)
 
 
+def _f_like(pattern, value, escape=None):
+    # SQLite: like(X, Y[, Z]) tests Y LIKE X ESCAPE Z (pattern is the first arg)
+    return like(value, pattern, to_text(escape) if escape is not None else None)
+
+
+def _f_glob(pattern, value):
+    # SQLite: glob(X, Y) tests Y GLOB X (pattern is the first arg)
+    return glob(value, pattern)
+
+
 SCALARS = {
+    "like": (_f_like, 2, 3),
+    "glob": (_f_glob, 2, 2),
     "abs": (_f_abs, 1, 1),
     "length": (_f_length, 1, 1),
     "upper": (_f_upper, 1, 1),
@@ -1380,7 +1393,15 @@ def evaluate(expr, env):
     if kind == "Between":
         return _eval_between(expr, env)
     if kind == "Like":
-        r = like(evaluate(expr.expr, env), evaluate(expr.pattern, env))
+        esc = None
+        if getattr(expr, "escape", None) is not None:
+            escv = evaluate(expr.escape, env)
+            if escv is None:
+                return None  # x LIKE y ESCAPE NULL is NULL in SQLite
+            esc = to_text(escv)
+            if esc is None or len(esc) != 1:  # SQLite: ESCAPE must be exactly one character
+                raise HollowError("ESCAPE expression must be a single character")
+        r = like(evaluate(expr.expr, env), evaluate(expr.pattern, env), esc)
         return _not(r) if expr.negated else r
     if kind == "Case":
         return _eval_case(expr, env)

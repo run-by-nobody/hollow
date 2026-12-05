@@ -278,6 +278,40 @@ class LikeRule(Typed):
         self.same(self.like("a(b", "a(_"), 1)
 
 
+class GlobRule(Typed):
+    def test_star_and_question(self):
+        self.same(op("abc", "GLOB", "a*"), 1)
+        self.same(op("abc", "GLOB", "a?c"), 1)
+        self.same(op("ab", "GLOB", "a?c"), 0)
+
+    def test_case_sensitive(self):
+        # SQLite: GLOB is case sensitive, unlike LIKE
+        self.same(op("abc", "GLOB", "ABC"), 0)
+        self.same(op("abc", "GLOB", "abc"), 1)
+
+    def test_set_and_negated_set(self):
+        self.same(op("abc", "GLOB", "[aA]bc"), 1)
+        self.same(op("1", "GLOB", "[^a-z]"), 1)
+        self.same(op("x", "GLOB", "[^a-z]"), 0)
+
+    def test_set_with_literal_bracket(self):
+        self.same(op("[x]", "GLOB", "[[]x]"), 1)
+
+    def test_null(self):
+        self.assertIsNone(op(None, "GLOB", "*"))
+        self.assertIsNone(op("a", "GLOB", None))
+
+    def test_not_glob(self):
+        self.same(op("abc", "NOT GLOB", "a*"), 0)
+        self.same(op("xbc", "NOT GLOB", "a*"), 1)
+
+    def test_glob_function_takes_pattern_first(self):
+        # SQLite: glob(P, X) is X GLOB P, so the pattern is the first argument
+        self.same(fn("glob", "a*", "abc"), 1)
+        self.same(fn("glob", "a*", "xbc"), 0)
+        self.assertIsNone(fn("glob", None, "abc"))
+
+
 class InRule(Typed):
     def in_(self, x, items, negated=False):
         return ev(InList(lit(x), [lit(i) for i in items], negated))

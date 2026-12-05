@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-22 misses on 2026-12-04. Written by the harness.
+26 misses on 2026-12-04. Written by the harness.
 
 ## 12_type_affinity.sql:49 (different rows)
 
@@ -135,23 +135,51 @@
 - SQLite: `[(1,)]`
 - Hollow: `[(3,)]`
 
-## starling_06.sql:8 (Hollow error)
+## starling_07.sql:7 (Hollow error)
 
-    SELECT a.id, b.id FROM a RIGHT JOIN b ON a.k = b.k ORDER BY b.id, a.id
+    SELECT p.pn, q.qn, r.rn FROM p LEFT JOIN q USING (k) LEFT JOIN r USING (j) ORDER BY p.id, q.qid
 
-- SQLite: `[(1, 1), (1, 2), (None, 3), (None, 4)]`
-- Hollow: `HollowError: no such table: a`
+- SQLite: `[('p1', 'q1', 'r1'), ('p1', 'q2', None), ('p2', None, None), ('p3', None, None), ('p4', None, None)]`
+- Hollow: `HollowError: near "(": syntax error`
 
-## starling_06.sql:9 (Hollow error)
+## starling_07.sql:8 (Hollow error)
 
-    SELECT a.id, b.id FROM a FULL OUTER JOIN b ON a.k = b.k ORDER BY coalesce(a.id, 99), coalesce(b.id, 99)
+    SELECT k, j, pn, qn, rn FROM p LEFT JOIN q USING (k) LEFT JOIN r USING (j) ORDER BY p.id, q.qid
 
-- SQLite: `[(1, 1), (1, 2), (2, None), (3, None), (4, None), (None, 3), ... 7 rows]`
-- Hollow: `HollowError: near "OUTER": syntax error`
+- SQLite: `[(1, 10, 'p1', 'q1', 'r1'), (1, 20, 'p1', 'q2', None), (2, None, 'p2', None, None), (None, None, 'p3', None, None), (4, None, 'p4', None, None)]`
+- Hollow: `HollowError: near "(": syntax error`
 
-## starling_06.sql:20 (Hollow error)
+## starling_07.sql:9 (Hollow error)
 
-    SELECT k, w FROM b WHERE w LIKE 'b_' ESCAPE '\' AND k IS NOT NULL ORDER BY id
+    SELECT p.pn, q.qn, r.rn FROM p LEFT JOIN q USING (k) RIGHT JOIN r USING (j) ORDER BY r.rid, p.id
 
-- SQLite: `[('x', 'bx'), ('w', 'bw')]`
-- Hollow: `HollowError: near "ESCAPE": syntax error`
+- SQLite: `[('p1', 'q1', 'r1'), (None, None, 'r2'), (None, None, 'r3'), (None, None, 'r4')]`
+- Hollow: `HollowError: near "(": syntax error`
+
+## starling_07.sql:10 (Hollow error)
+
+    SELECT p.pn, q.qn, r.rn FROM p RIGHT JOIN q USING (k) LEFT JOIN r USING (j) ORDER BY q.qid
+
+- SQLite: `[('p1', 'q1', 'r1'), ('p1', 'q2', None), (None, 'q3', 'r2'), (None, 'q4', 'r1')]`
+- Hollow: `HollowError: near "(": syntax error`
+
+## starling_07.sql:11 (Hollow error)
+
+    SELECT p.pn, q.qn, r.rn FROM p LEFT JOIN q USING (k) LEFT JOIN r USING (j) WHERE r.rid IS NULL ORDER BY p.id, q.qid
+
+- SQLite: `[('p1', 'q2', None), ('p2', None, None), ('p3', None, None), ('p4', None, None)]`
+- Hollow: `HollowError: near "(": syntax error`
+
+## starling_07.sql:12 (Hollow error)
+
+    SELECT p.pn, count(q.qid), count(r.rid) FROM p LEFT JOIN q USING (k) LEFT JOIN r USING (j) GROUP BY p.id ORDER BY p.id
+
+- SQLite: `[('p1', 2, 1), ('p2', 0, 0), ('p3', 0, 0), ('p4', 0, 0)]`
+- Hollow: `HollowError: near "(": syntax error`
+
+## starling_07.sql:14 (Hollow error)
+
+    SELECT coalesce(p.pn, '-'), coalesce(q.qn, '-') FROM p FULL OUTER JOIN q USING (k) ORDER BY coalesce(p.id, 9), coalesce(q.qid, 9)
+
+- SQLite: `[('p1', 'q1'), ('p1', 'q2'), ('p2', '-'), ('p3', '-'), ('p4', '-'), ('-', 'q3'), ... 7 rows]`
+- Hollow: `HollowError: near "(": syntax error`

@@ -454,19 +454,27 @@ def _from_rows(db, node, scope, where=None):
             return [l + r for l in left for r in right]
         env = RowEnv(scope, None)
         nulls = (None,) * right_width
+        left_nulls = (None,) * before
         plan = _hash_plan(scope, before, on)
         if plan is not None:
             return _hash_join(left, right, before, plan, on, env, join_kind, nulls)
+        right_matched = [False] * len(right)
         for l in left:
             matched = False
-            for r in right:
+            for i, r in enumerate(right):
                 env.row = l + r
                 if truthy(evaluate(on, env)):
                     out.append(env.row)
                     matched = True
-            if not matched and join_kind == "LEFT":
-                # LEFT JOIN keeps the left row; the right side is all NULL
+                    right_matched[i] = True
+            if not matched and join_kind in ("LEFT", "FULL"):
+                # LEFT/FULL JOIN keeps the left row; the right side is all NULL
                 out.append(l + nulls)
+        if join_kind in ("RIGHT", "FULL"):
+            # RIGHT/FULL JOIN keeps every unmatched right row; the left side is all NULL
+            for i, r in enumerate(right):
+                if not right_matched[i]:
+                    out.append(left_nulls + r)
         return out
     if isinstance(node, (list, tuple)):  # FROM a, b
         rows = None
@@ -542,22 +550,30 @@ def _key_maker(own, other):
 def _hash_join(left, right, before, plan, on, env, join_kind, nulls):
     lpos, rpos, lkey, rkey = plan
     buckets = {}
-    for r in right:
+    right_matched = [False] * len(right)
+    for i, r in enumerate(right):
         v = r[rpos - before]
         if v is None:
-            continue
-        buckets.setdefault(rkey(v), []).append(r)
+            continue            # a NULL key joins nothing: it stays an unmatched right row
+        buckets.setdefault(rkey(v), []).append(i)
     out = []
+    left_nulls = (None,) * before
     for l in left:
         matched = False
         v = l[lpos]
-        for r in (buckets.get(lkey(v), ()) if v is not None else ()):
+        for i in (buckets.get(lkey(v), ()) if v is not None else ()):
+            r = right[i]
             env.row = l + r
             if truthy(evaluate(on, env)):
                 out.append(env.row)
                 matched = True
-        if not matched and join_kind == "LEFT":
+                right_matched[i] = True
+        if not matched and join_kind in ("LEFT", "FULL"):
             out.append(l + nulls)
+    if join_kind in ("RIGHT", "FULL"):
+        for i, r in enumerate(right):
+            if not right_matched[i]:
+                out.append(left_nulls + r)
     return out
 
 

@@ -115,3 +115,21 @@ CREATE TABLE d (id INTEGER PRIMARY KEY, s TEXT CHECK (s COLLATE NOCASE <> 'bad')
 INSERT INTO d (s) VALUES ('good')
 INSERT INTO d (s) VALUES ('BAD')
 SELECT id, s, t FROM d ORDER BY id
+-- Dmitri, 5 Dec: Starling's conflict-clause rules for a NOCASE/RTRIM UNIQUE index (tk_faf00342d0d8). The index must bite on OR IGNORE, OR REPLACE and ON CONFLICT DO UPDATE, a multi-row INSERT is all-or-nothing, and min()/max() must honour an explicit COLLATE (on a tie max keeps the first arg, min the last). Checked on SQLite 3.46.1; not written by the fix's author.
+CREATE TABLE uc (id INTEGER PRIMARY KEY, s TEXT)
+CREATE UNIQUE INDEX uc_s ON uc (s COLLATE NOCASE)
+INSERT INTO uc (s) VALUES ('One'), ('two')
+INSERT OR IGNORE INTO uc (s) VALUES ('ONE'), ('three')
+SELECT id, s FROM uc ORDER BY id
+INSERT OR REPLACE INTO uc (s) VALUES ('TWO')
+SELECT id, s FROM uc ORDER BY id
+INSERT INTO uc (s) VALUES ('one') ON CONFLICT(s) DO UPDATE SET s = 'upd'
+SELECT id, s FROM uc ORDER BY id
+INSERT INTO uc (s) VALUES ('four'), ('THREE')
+SELECT id, s FROM uc ORDER BY id
+CREATE TABLE ur (id INTEGER PRIMARY KEY, s TEXT)
+CREATE UNIQUE INDEX ur_s ON ur (s COLLATE RTRIM)
+INSERT INTO ur (s) VALUES ('pad')
+INSERT OR IGNORE INTO ur (s) VALUES ('pad  '), ('other')
+SELECT id, s FROM ur ORDER BY id
+SELECT max('B', 'a' COLLATE NOCASE), min('B', 'a' COLLATE NOCASE), max('a', 'A' COLLATE NOCASE), min('a', 'A' COLLATE NOCASE)

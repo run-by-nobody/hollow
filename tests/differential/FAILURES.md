@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-30 misses on 2026-12-05. Written by the harness.
+39 misses on 2026-12-05. Written by the harness.
 
 ## 15_constraints_defaults.sql:20 (Hollow error)
 
@@ -113,6 +113,69 @@
 
 - SQLite: `[(1,)]`
 - Hollow: `[(3,)]`
+
+## 29_review_collate_expr.sql:122 (rows changed: SQLite 1, Hollow 2)
+
+    INSERT OR IGNORE INTO uc (s) VALUES ('ONE'), ('three')
+
+- SQLite: `[]`
+- Hollow: `[]`
+
+## 29_review_collate_expr.sql:123 (different rows)
+
+    SELECT id, s FROM uc ORDER BY id
+
+- SQLite: `[(1, 'One'), (2, 'two'), (3, 'three')]`
+- Hollow: `[(1, 'One'), (2, 'two'), (3, 'ONE'), (4, 'three')]`
+
+## 29_review_collate_expr.sql:125 (different rows)
+
+    SELECT id, s FROM uc ORDER BY id
+
+- SQLite: `[(1, 'One'), (3, 'three'), (4, 'TWO')]`
+- Hollow: `[(1, 'One'), (2, 'two'), (3, 'ONE'), (4, 'three'), (5, 'TWO')]`
+
+## 29_review_collate_expr.sql:127 (different rows)
+
+    SELECT id, s FROM uc ORDER BY id
+
+- SQLite: `[(1, 'upd'), (3, 'three'), (4, 'TWO')]`
+- Hollow: `[(1, 'One'), (2, 'two'), (3, 'ONE'), (4, 'three'), (5, 'TWO'), (6, 'one')]`
+
+## 29_review_collate_expr.sql:128 (SQLite refuses it, Hollow answers)
+
+    INSERT INTO uc (s) VALUES ('four'), ('THREE')
+
+- SQLite: `IntegrityError: UNIQUE constraint failed: uc.s`
+- Hollow: `[]`
+
+## 29_review_collate_expr.sql:129 (different rows)
+
+    SELECT id, s FROM uc ORDER BY id
+
+- SQLite: `[(1, 'upd'), (3, 'three'), (4, 'TWO')]`
+- Hollow: `[(1, 'One'), (2, 'two'), (3, 'ONE'), (4, 'three'), (5, 'TWO'), (6, 'one'), ... 8 rows]`
+
+## 29_review_collate_expr.sql:133 (rows changed: SQLite 1, Hollow 2)
+
+    INSERT OR IGNORE INTO ur (s) VALUES ('pad  '), ('other')
+
+- SQLite: `[]`
+- Hollow: `[]`
+
+## 29_review_collate_expr.sql:134 (different rows)
+
+    SELECT id, s FROM ur ORDER BY id
+
+- SQLite: `[(1, 'pad'), (2, 'other')]`
+- Hollow: `[(1, 'pad'), (2, 'pad  '), (3, 'other')]`
+
+## 29_review_collate_expr.sql:135 (different rows)
+
+    SELECT max('B', 'a' COLLATE NOCASE), min('B', 'a' COLLATE NOCASE), max('a', 'A' COLLATE NOCASE), min('a', 'A' COLLATE NOCASE)
+
+- SQLite: `[('B', 'a', 'a', 'A')]`
+- Hollow: `[('a', 'B', 'a', 'A')]`
 
 ## starling_08.sql:20 (Hollow error)
 

@@ -445,33 +445,50 @@ class Database:
                         raise HollowError('UNIQUE constraint failed: %s.%s' % (table, c.name))
                     seen.add(k)
 
-    def _known_keys(self, table, cols, auto):
+    def _keys_from_rows(self, table, cols, rows):
+        """Build the remembered keys of a table from rows already in hand (no storage
+        read): the key set of each UNIQUE / PRIMARY KEY column and index, and the
+        highest integer primary key. UPDATE and DELETE pass the content they just
+        computed, so the keys stay warm for the next INSERT instead of being forgotten."""
+        unique = [i for i, c in enumerate(cols) if c.unique or c.primary_key]
+        u_colls = {i: collation_of(cols[i].type) for i in unique}
+        indexes = self._unique_indexes(table, cols)
+        auto = next((i for i, c in enumerate(cols) if c.primary_key and c.type == 'INTEGER'), None)
+        known = {'keys': {i: set() for i in unique}, 'u_colls': u_colls, 'high': 0,
+                 'indexes': [(e, p, cl, set()) for e, p, cl in indexes]}
+        if unique or indexes or auto is not None:
+            for row in rows:
+                for _e, positions, colls, keys in known['indexes']:
+                    k = self._index_key(row, positions, colls)
+                    if k is not None:
+                        keys.add(k)
+                for i in unique:
+                    if row[i] is not None:
+                        known['keys'][i].add(sort_key(fold(row[i], u_colls[i])))
+                if auto is not None and isinstance(row[auto], int) and row[auto] > known['high']:
+                    known['high'] = row[auto]
+        return known
+
+    def _remember_keys(self, table, cols, rows):
+        """Replace the remembered keys of a table with ones built from `rows` (the
+        content after the write). Keeps the rollback stamp in step with _known_keys."""
+        stamp = getattr(self.storage, 'rollbacks', 0)
+        if stamp != self._keys_stamp:
+            self._keys, self._keys_stamp = {}, stamp
+        self._keys[table] = self._keys_from_rows(table, cols, rows)
+
+    def _known_keys(self, table, cols, auto=None):
         """What an INSERT must know about the rows already in the table: the keys of
         each UNIQUE / PRIMARY KEY column and the highest integer primary key.
-        Read from storage once, then kept by _insert; any other write to the table
-        (UPDATE, DELETE, DROP, a rollback) forgets it. Without this every INSERT
-        read the whole table back: 5,000 inserts were 12.5 million row reads."""
+        Read from storage once, then kept by _insert and refreshed in place by UPDATE
+        and DELETE. Without this every INSERT read the whole table back: 5,000 inserts
+        were 12.5 million row reads."""
         stamp = getattr(self.storage, 'rollbacks', 0)
         if stamp != self._keys_stamp:
             self._keys, self._keys_stamp = {}, stamp
         known = self._keys.get(table)
         if known is None:
-            unique = [i for i, c in enumerate(cols) if c.unique or c.primary_key]
-            u_colls = {i: collation_of(cols[i].type) for i in unique}
-            indexes = self._unique_indexes(table, cols)
-            known = {'keys': {i: set() for i in unique}, 'u_colls': u_colls, 'high': 0,
-                     'indexes': [(e, p, cl, set()) for e, p, cl in indexes]}
-            if unique or indexes or auto is not None:
-                for _, row in self.storage.scan(table):
-                    for _e, positions, colls, keys in known['indexes']:
-                        k = self._index_key(row, positions, colls)
-                        if k is not None:
-                            keys.add(k)
-                    for i in unique:
-                        if row[i] is not None:
-                            known['keys'][i].add(sort_key(fold(row[i], u_colls[i])))
-                    if auto is not None and isinstance(row[auto], int) and row[auto] > known['high']:
-                        known['high'] = row[auto]
+            known = self._keys_from_rows(table, cols, (row for _, row in self.storage.scan(table)))
             self._keys[table] = known
         return known
 
@@ -758,18 +775,22 @@ class Database:
             final.append(row)
         self._check(stmt.table, cols, final)
         self._check_indexes(stmt.table, cols, final)
-        self._keys.pop(table, None)
         for rowid, row in changed:
             self.storage.update(table, rowid, row)
+        self._remember_keys(table, cols, final)       # keep the keys, do not forget them
         return Result(rowcount=len(changed))
 
     def _delete(self, stmt):
         table = stmt.table.lower()
         cols = self.schema(stmt.table)
         scope = self._scope(table, cols)
-        doomed = [rowid for rowid, row in self.storage.scan(table)
-                  if stmt.where is None or truthy(evaluate(stmt.where, RowEnv(scope, row)))]
-        self._keys.pop(table, None)
+        doomed, survivors = [], []
+        for rowid, row in self.storage.scan(table):
+            if stmt.where is None or truthy(evaluate(stmt.where, RowEnv(scope, row))):
+                doomed.append(rowid)
+            else:
+                survivors.append(row)
         for rowid in doomed:
             self.storage.delete(table, rowid)
+        self._remember_keys(table, cols, survivors)    # keep the keys, do not forget them
         return Result(rowcount=len(doomed))

@@ -703,6 +703,8 @@ def _children(node):
 def _collect_aggregates(expr, out):
     if expr is None:
         return
+    if getattr(expr, "over", None) is not None:
+        return   # a window function is computed per row, not as a group aggregate
     if is_aggregate(expr):
         for a in expr.args or ():
             inner = []
@@ -819,6 +821,279 @@ def _aggregate(func, scope, rows, aliases):
             return None, None
         return sum(float(n) for n in nums) / len(nums), None  # always a real
     raise HollowError("no such function: %s" % func.name)
+
+
+# --------------------------------------------------------------------------
+# window functions: func(...) [FILTER (WHERE e)] OVER (PARTITION BY/ORDER BY/frame)
+# --------------------------------------------------------------------------
+
+_RANKING = {"row_number", "rank", "dense_rank", "ntile", "percent_rank", "cume_dist",
+            "lag", "lead", "first_value", "last_value", "nth_value"}
+
+
+def _collect_windows(expr, out, seen):
+    if expr is None:
+        return
+    if getattr(expr, "over", None) is not None:
+        if id(expr) not in seen:
+            seen.add(id(expr))
+            out.append(expr)
+        return
+    if type(expr).__name__ in ("Select", "Compound"):
+        return
+    for child in _children(expr):
+        _collect_windows(child, out, seen)
+
+
+def _resolve_window(over, named):
+    partition, order, frame = over.partition, over.order, over.frame
+    if over.base is not None:
+        base = named.get(over.base.lower())
+        if base is None:
+            raise HollowError("no such window: %s" % over.base)
+        if partition is None:
+            partition = base.partition
+        if order is None:
+            order = base.order
+        if frame is None:
+            frame = base.frame
+    return partition, order, frame
+
+
+def _win_const(expr, env):
+    v = evaluate(expr, env)
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    if not isinstance(v, int):
+        raise HollowError("window argument must be an integer")
+    return v
+
+
+def _same_key(ka, kb):
+    for xv, yv in zip(ka, kb):
+        if xv is None and yv is None:
+            continue
+        if xv is None or yv is None:
+            return False
+        if compare(xv, yv) != 0:
+            return False
+    return True
+
+
+def _frame_span(frame, pos, P, keys, order, starts, ends, peer, scope, rows, aliases):
+    """Inclusive [lo, hi] P-index span of the frame, before EXCLUDE. None/None default handled by caller."""
+    n = len(P)
+    g = peer[pos]
+    kind = frame.kind
+    # offsets (N PRECEDING / N FOLLOWING) are evaluated against the current row
+    env = RowEnv(scope, rows[P[pos]], aliases)
+
+    def bound_index(bound, is_start):
+        tag, expr = bound
+        if tag == 'UNBOUNDED_PRECEDING':
+            return 0
+        if tag == 'UNBOUNDED_FOLLOWING':
+            return n - 1
+        if tag == 'CURRENT':
+            if kind == 'ROWS':
+                return pos
+            return starts[g] if is_start else ends[g]
+        off = _win_const(expr, env)
+        if off < 0:
+            raise HollowError("frame offset must not be negative")
+        if kind == 'ROWS':
+            return (pos - off) if tag == 'PRECEDING' else (pos + off)
+        if kind == 'GROUPS':
+            tg = (g - off) if tag == 'PRECEDING' else (g + off)
+            if is_start:
+                return starts.get(tg, 0 if tg < 0 else n)
+            return ends.get(tg, -1 if tg < 0 else n - 1)
+        # RANGE with an offset: needs exactly one numeric ORDER BY key
+        if not order or len(order) != 1:
+            raise HollowError("RANGE with offset needs one ORDER BY term")
+        desc = bool(order[0].desc)
+        cur = keys[P[pos]][0]
+        if cur is None:
+            return pos
+        if not isinstance(cur, (int, float)):
+            raise HollowError("RANGE offset over non-numeric order key")
+        signed = -off if (tag == 'PRECEDING') != desc else off
+        target = cur + signed
+        # keys are sorted ascending unless desc; find span whose key is within [cur-off, cur+off]
+        lo_val, hi_val = (cur - off, cur + off)
+        idxs = [q for q in range(n) if keys[P[q]][0] is not None and lo_val <= keys[P[q]][0] <= hi_val]
+        if not idxs:
+            return pos
+        return min(idxs) if is_start else max(idxs)
+
+    lo = bound_index(frame.start, True)
+    hi = bound_index(frame.end, False)
+    lo = max(0, min(lo, n))
+    hi = max(-1, min(hi, n - 1))
+    return lo, hi
+
+
+def _window_values(db, scope, aliases, rows, winfuncs, named):
+    n = len(rows)
+    env = RowEnv(scope, None, aliases)
+    results = {}
+    for func in winfuncs:
+        partition, order, frame = _resolve_window(func.over, named)
+        # partition the rows, keeping input order within each partition
+        groups, seen_order = {}, []
+        if partition:
+            for i in range(n):
+                env.row = rows[i]
+                key = tuple(sort_key(evaluate(e, env)) for e in partition)
+                if key not in groups:
+                    groups[key] = []
+                    seen_order.append(key)
+                groups[key].append(i)
+        else:
+            groups[None] = list(range(n))
+            seen_order = [None]
+        valmap = [None] * n
+        for key in seen_order:
+            _window_partition(scope, aliases, rows, groups[key], order, frame, func, valmap)
+        results[id(func)] = valmap
+    return results
+
+
+def _window_partition(scope, aliases, rows, idxs, order, frame, func, valmap):
+    env = RowEnv(scope, None, aliases)
+    # order keys and sorted positions
+    if order:
+        keys = {}
+        for i in idxs:
+            env.row = rows[i]
+            keys[i] = tuple(evaluate(oi.expr, env) for oi in order)
+        descs = [bool(oi.desc) for oi in order]
+        nulls = [oi.nulls for oi in order]
+
+        def cmp(a, b):
+            ka, kb = keys[a], keys[b]
+            for j in range(len(order)):
+                xv, yv = ka[j], kb[j]
+                if xv is None or yv is None:
+                    if xv is None and yv is None:
+                        continue
+                    place = nulls[j] or ('last' if descs[j] else 'first')
+                    if place == 'first':
+                        return -1 if xv is None else 1
+                    return 1 if xv is None else -1
+                c = compare(xv, yv)
+                if c:
+                    return -c if descs[j] else c
+            return 0
+        P = sorted(idxs, key=cmp_to_key(cmp))
+    else:
+        keys = {i: () for i in idxs}
+        P = list(idxs)
+
+    nump = len(P)
+    # peer groups (equal on all ORDER BY keys); no ORDER BY -> one peer group
+    peer = [0] * nump
+    if order:
+        g = 0
+        for pos in range(1, nump):
+            if not _same_key(keys[P[pos]], keys[P[pos - 1]]):
+                g += 1
+            peer[pos] = g
+    starts, ends = {}, {}
+    for pos in range(nump):
+        gid = peer[pos]
+        starts.setdefault(gid, pos)
+        ends[gid] = pos
+
+    name = func.name.lower()
+
+    def rank_of(pos):
+        return starts[peer[pos]] + 1
+
+    for pos in range(nump):
+        orig = P[pos]
+        env.row = rows[orig]
+        if name == "row_number":
+            valmap[orig] = pos + 1
+        elif name == "rank":
+            valmap[orig] = rank_of(pos)
+        elif name == "dense_rank":
+            valmap[orig] = peer[pos] + 1
+        elif name == "percent_rank":
+            valmap[orig] = 0.0 if nump <= 1 else float(rank_of(pos) - 1) / (nump - 1)
+        elif name == "cume_dist":
+            valmap[orig] = float(ends[peer[pos]] + 1) / nump
+        elif name == "ntile":
+            k = _win_const((func.args or [None])[0], env)
+            if k is None or k < 1:
+                raise HollowError("ntile argument must be positive")
+            base, extra = divmod(nump, k)
+            # buckets 1..extra have base+1 rows, the rest base rows
+            if pos < extra * (base + 1):
+                valmap[orig] = pos // (base + 1) + 1
+            else:
+                valmap[orig] = extra + (pos - extra * (base + 1)) // base + 1 if base else extra
+        elif name in ("lag", "lead"):
+            args = func.args or []
+            off = _win_const(args[1], env) if len(args) >= 2 else 1
+            src = pos - off if name == "lag" else pos + off
+            if 0 <= src < nump:
+                env.row = rows[P[src]]
+                valmap[orig] = evaluate(args[0], env)
+                env.row = rows[orig]
+            else:
+                valmap[orig] = evaluate(args[2], env) if len(args) >= 3 else None
+        else:
+            # frame-based: first_value / last_value / nth_value and aggregates
+            if frame is None:
+                if order:
+                    lo, hi = 0, ends[peer[pos]]      # default RANGE UNBOUNDED PRECEDING .. CURRENT ROW
+                else:
+                    lo, hi = 0, nump - 1              # whole partition
+                exclude = None
+            else:
+                lo, hi = _frame_span(frame, pos, P, keys, order, starts, ends, peer, scope, rows, aliases)
+                exclude = frame.exclude
+            span = list(range(lo, hi + 1)) if hi >= lo else []
+            if exclude == 'CURRENT ROW':
+                span = [q for q in span if q != pos]
+            elif exclude == 'GROUP':
+                span = [q for q in span if peer[q] != peer[pos]]
+            elif exclude == 'TIES':
+                span = [q for q in span if q == pos or peer[q] != peer[pos]]
+            frame_rows = [rows[P[q]] for q in span]
+            valmap[orig] = _window_frame_value(func, scope, aliases, frame_rows, env, rows, P, span)
+    return
+
+
+def _window_frame_value(func, scope, aliases, frame_rows, env, rows, P, span):
+    name = func.name.lower()
+    args = func.args or []
+    if func.filter is not None:
+        kept = []
+        fenv = RowEnv(scope, None, aliases)
+        for r in frame_rows:
+            fenv.row = r
+            if truthy(evaluate(func.filter, fenv)):
+                kept.append(r)
+        frame_rows = kept
+    if name in ("first_value", "last_value", "nth_value"):
+        if name == "nth_value":
+            k = _win_const(args[1], env)
+            if k is None or k < 1 or k > len(frame_rows):
+                return None
+            target = frame_rows[k - 1]
+        elif not frame_rows:
+            return None
+        else:
+            target = frame_rows[0] if name == "first_value" else frame_rows[-1]
+        fenv = RowEnv(scope, target, aliases)
+        return evaluate(args[0], fenv)
+    # an aggregate over the frame rows
+    value, _at = _aggregate(func, scope, frame_rows, aliases)
+    return value
 
 
 # --------------------------------------------------------------------------
@@ -1144,6 +1419,15 @@ def run_select(db, stmt, outer=None):
         if pos is None:
             _collect_aggregates(expr, aggs)
 
+    winfuncs = []
+    _wseen = set()
+    for expr, _n, _i in items:
+        _collect_windows(expr, winfuncs, _wseen)
+    for pos, expr, _d in order_plan:
+        if pos is None:
+            _collect_windows(expr, winfuncs, _wseen)
+    named_windows = {nm: w for nm, w in (getattr(stmt, "window", None) or [])}
+
     produced = []  # (result row, order keys)
 
     # ORDER BY a NOCASE column sorts case-blind: the key is folded, the value shown is not
@@ -1217,6 +1501,13 @@ def run_select(db, stmt, outer=None):
             env = RowEnv(scope, bare_row, aliases, values)
             if having is not None and not truthy(evaluate(having, env)):
                 continue
+            emit(env)
+    elif winfuncs:
+        winvals = _window_values(db, scope, aliases, rows, winfuncs, named_windows)
+        env = RowEnv(scope, None, aliases)
+        for i, row in enumerate(rows):
+            env.row = row
+            env.aggregates = {fid: col[i] for fid, col in winvals.items()}
             emit(env)
     else:
         env = RowEnv(scope, None, aliases)

@@ -147,6 +147,11 @@ def format_real(f):
         return "NaN"
     if f in (float("inf"), float("-inf")):
         return "Inf" if f > 0 else "-Inf"
+    if f == 0.0:
+        # SQLite drops the sign of zero when it renders a real as text:
+        # cast(-0.0 as text) and round(-0.0268,1)||'' both give '0.0', not
+        # '-0.0'. (The REAL value keeps its sign; only the text does not.)
+        return "0.0"
     s = "%.15g" % f
     if "e" in s:
         mant, exp = s.split("e")

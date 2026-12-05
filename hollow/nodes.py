@@ -48,7 +48,8 @@ Upsert = _node('Upsert', 'target action sets where')
 # In the SET and WHERE expressions, a bare column is the existing row, 'excluded.col' the row that would insert.
 Update = _node('Update', 'table sets where')
 Delete = _node('Delete', 'table where')
-Select = _node('Select', 'items from_ where group_by having order_by limit offset distinct')
+Select = _node('Select', 'items from_ where group_by having order_by limit offset distinct window')
+# window: [(name, Window)] from a trailing WINDOW clause, or None
 Compound = _node('Compound', 'op left right order_by limit offset')
 With = _node('With', 'recursive ctes query')
 # recursive: True for WITH RECURSIVE; ctes: [CTE] in written order (a later one may use an earlier);
@@ -75,7 +76,17 @@ Literal = _node('Literal', 'value')
 Column = _node('Column', 'table name')
 Unary = _node('Unary', 'op operand')                      # op: '-', 'NOT'
 Binary = _node('Binary', 'op left right')
-Func = _node('Func', 'name args star distinct')           # name is lower case
+Func = _node('Func', 'name args star distinct filter over')   # name is lower case
+# filter: a FILTER (WHERE e) predicate on an aggregate, or None.
+# over: a Window node for a window function (func(...) OVER ...), or None.
+Window = _node('Window', 'base partition order frame')
+# base: a named-window this one extends (OVER w / OVER (w ...)), or None.
+# partition: [expr] of PARTITION BY, or None; order: [OrderItem] of ORDER BY, or None;
+# frame: a Frame node, or None (then the default frame applies).
+Frame = _node('Frame', 'kind start end exclude')
+# kind: 'ROWS' | 'RANGE' | 'GROUPS'; start/end: (bound, expr) with bound in
+# UNBOUNDED_PRECEDING, PRECEDING, CURRENT, FOLLOWING, UNBOUNDED_FOLLOWING (expr only for PRECEDING/FOLLOWING).
+# exclude: None | 'NO OTHERS' | 'CURRENT ROW' | 'GROUP' | 'TIES'.
 IsNull = _node('IsNull', 'expr negated')
 InList = _node('InList', 'expr items negated')         # items: a list, or a Select for IN (SELECT ...)
 Subquery = _node('Subquery', 'select')                    # (SELECT ...) used as a value

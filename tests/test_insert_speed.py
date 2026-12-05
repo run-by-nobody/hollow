@@ -80,6 +80,44 @@ class Base:
         self.db.execute("INSERT INTO t VALUES (1, 'x')")
         self.assertEqual(self.count.rows_read, 0)
 
+    # -- UPDATE and DELETE keep the keys instead of forgetting them, so a following
+    #    INSERT does not read the whole table back (day one it did, once per statement)
+    def test_insert_after_update_does_not_reread(self):
+        self.db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER UNIQUE, b TEXT)")
+        for i in range(100):
+            self.db.execute("INSERT INTO t VALUES (%d, %d, 'x')" % (i + 1, i))
+        self.db.execute("UPDATE t SET b = 'y' WHERE id = 50")
+        self.count.rows_read = 0
+        self.db.execute("INSERT INTO t VALUES (200, 500, 'z')")
+        self.assertEqual(self.count.rows_read, 0)       # the keys survived the UPDATE
+        self.refused("INSERT INTO t VALUES (201, 500, 'z')",  # and they still tell the truth
+                     "UNIQUE constraint failed: t.a")
+
+    def test_insert_after_delete_does_not_reread(self):
+        self.db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER UNIQUE, b TEXT)")
+        for i in range(100):
+            self.db.execute("INSERT INTO t VALUES (%d, %d, 'x')" % (i + 1, i))
+        self.db.execute("DELETE FROM t WHERE a = 49")   # frees the key 49
+        self.count.rows_read = 0
+        self.db.execute("INSERT INTO t VALUES (200, 49, 'z')")   # 49 is free again
+        self.assertEqual(self.count.rows_read, 0)       # the keys survived the DELETE
+        self.refused("INSERT INTO t VALUES (201, 48, 'z')",
+                     "UNIQUE constraint failed: t.a")
+
+    def test_update_then_insert_loop_cost_is_only_the_update_scans(self):
+        self.db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER UNIQUE, b TEXT)")
+        for i in range(100):
+            self.db.execute("INSERT INTO t VALUES (%d, %d, 'x')" % (i + 1, i))
+        self.count.rows_read = 0
+        for k in range(1, 51):                          # UPDATE one row, then add one row
+            self.db.execute("UPDATE t SET b = 'y' WHERE id = %d" % k)
+            self.db.execute("INSERT INTO t (a, b) VALUES (%d, 'n')" % (1000 + k))
+        # Each UPDATE scans once (the table was 99 + k rows before update k); the INSERTs
+        # read nothing because the keys were kept. Before the fix the INSERTs re-read the
+        # whole table too. sum(99 + k for k in 1..50) = 6225, and not a row more.
+        self.assertEqual(self.count.rows_read, 6225)
+        self.assertEqual(self.rows("SELECT count(*) FROM t"), [(150,)])
+
     # -- the remembered keys never lie
     def test_duplicate_is_still_refused(self):
         self.db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT UNIQUE)")

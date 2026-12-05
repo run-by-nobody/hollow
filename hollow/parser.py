@@ -422,6 +422,15 @@ class Parser:
             s.group_by = self.expr_list()
         if self.kw('HAVING'):
             s.having = self.expr()
+        if self.word('WINDOW'):
+            s.window = []
+            while True:
+                wname = self.ident()
+                self.expect_kw('AS')
+                self.expect_op('(')
+                s.window.append((wname.lower(), self._window_body()))
+                if not self.op(','):
+                    break
         return s
 
     def select_item(self):
@@ -460,14 +469,14 @@ class Parser:
             alias = None
             if self.kw('AS'):
                 alias = self.ident()
-            elif self.tok.kind == 'IDENT' and str(self.tok.value).upper() != 'NATURAL':
+            elif self.tok.kind == 'IDENT' and str(self.tok.value).upper() not in ('NATURAL', 'WINDOW'):
                 alias = self.ident()
             return N.Derived(sub, alias)
         name = self.ident()
         alias = None
         if self.kw('AS'):
             alias = self.ident()
-        elif self.tok.kind == 'IDENT' and str(self.tok.value).upper() != 'NATURAL':
+        elif self.tok.kind == 'IDENT' and str(self.tok.value).upper() not in ('NATURAL', 'WINDOW'):
             alias = self.ident()
         return N.TableRef(name, alias)
 
@@ -644,6 +653,99 @@ class Parser:
             e = N.Collate(e, self.collation_name())
         return e
 
+    # -- window functions: func(...) [FILTER (WHERE e)] OVER (spec | name)
+    def _order_items(self):
+        items = []
+        while True:
+            e = self.expr()
+            desc = self.kw('DESC')
+            if not desc:
+                self.kw('ASC')
+            nulls = None
+            if self.word('NULLS', 'FIRST'):
+                nulls = 'first'
+            elif self.word('NULLS', 'LAST'):
+                nulls = 'last'
+            items.append(N.OrderItem(e, desc, nulls))
+            if not self.op(','):
+                break
+        return items
+
+    def _at_frame(self):
+        return self.tok.kind in ('IDENT', 'KEYWORD') and str(self.tok.value).upper() in ('ROWS', 'RANGE', 'GROUPS')
+
+    def _frame_bound(self):
+        if self.word('UNBOUNDED'):
+            if self.word('PRECEDING'):
+                return ('UNBOUNDED_PRECEDING', None)
+            if self.word('FOLLOWING'):
+                return ('UNBOUNDED_FOLLOWING', None)
+            raise self.error()
+        if self.word('CURRENT'):
+            self.word('ROW')
+            return ('CURRENT', None)
+        e = self.expr()
+        if self.word('PRECEDING'):
+            return ('PRECEDING', e)
+        if self.word('FOLLOWING'):
+            return ('FOLLOWING', e)
+        raise self.error()
+
+    def _frame(self):
+        kind = str(self.tok.value).upper()
+        self.i += 1
+        if self.kw('BETWEEN'):
+            start = self._frame_bound()
+            self.expect_kw('AND')
+            end = self._frame_bound()
+        else:
+            start = self._frame_bound()
+            end = ('CURRENT', None)
+        exclude = None
+        if self.word('EXCLUDE'):
+            if self.word('NO'):
+                self.word('OTHERS')
+                exclude = 'NO OTHERS'
+            elif self.word('CURRENT'):
+                self.word('ROW')
+                exclude = 'CURRENT ROW'
+            elif self.word('GROUP'):
+                exclude = 'GROUP'
+            elif self.word('TIES'):
+                exclude = 'TIES'
+            else:
+                raise self.error()
+        return N.Frame(kind, start, end, exclude)
+
+    def _window_body(self):
+        """A window spec with the opening '(' already consumed."""
+        base = None
+        if self.tok.kind == 'IDENT' and str(self.tok.value).upper() not in ('PARTITION', 'ROWS', 'RANGE', 'GROUPS'):
+            base = self.ident()
+        partition = None
+        if self.word('PARTITION'):
+            self.expect_kw('BY')
+            partition = self.expr_list()
+        order = None
+        if self.kw('ORDER', 'BY'):
+            order = self._order_items()
+        frame = self._frame() if self._at_frame() else None
+        self.expect_op(')')
+        return N.Window(base, partition, order, frame)
+
+    def _window_suffix(self, func):
+        if self.word('FILTER'):
+            self.expect_op('(')
+            self.expect_kw('WHERE')
+            func.filter = self.expr()
+            self.expect_op(')')
+        if self.word('OVER'):
+            if self.op('('):
+                func.over = self._window_body()
+            else:
+                func.over = N.Window(self.ident(), None, None, None)
+        return func
+
     def primary(self):
         t = self.tok
         if t.kind in ('INT', 'FLOAT', 'STRING', 'BLOB'):
@@ -692,17 +794,17 @@ class Parser:
             self.expect_op('(')
             args = [] if self.at_op(')') else self.expr_list()
             self.expect_op(')')
-            return N.Func(t.value.lower(), args, False, False)
+            return self._window_suffix(N.Func(t.value.lower(), args, False, False))
         if t.kind == 'IDENT':
             self.i += 1
             if self.op('('):
                 if self.op('*'):
                     self.expect_op(')')
-                    return N.Func(t.value.lower(), [], True, False)
+                    return self._window_suffix(N.Func(t.value.lower(), [], True, False))
                 distinct = self.kw('DISTINCT')
                 args = [] if self.at_op(')') else self.expr_list()
                 self.expect_op(')')
-                return N.Func(t.value.lower(), args, False, distinct)
+                return self._window_suffix(N.Func(t.value.lower(), args, False, distinct))
             if self.op('.'):
                 return N.Column(t.value, self.ident())
             return N.Column(None, t.value)

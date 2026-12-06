@@ -161,3 +161,21 @@ SELECT ~5.7, 5.7 & 3, 5.9 | 0
 SELECT 1e19 | 0, -1e19 | 0
 SELECT abs('-9223372036854775808'), typeof(abs('-9223372036854775808'))
 SELECT abs(-9223372036854775808)
+-- Dmitri, 6 Dec: differential hunt turned up silent wrong-answers in number literals (tokenizer, Ada). Hex 0x.. integer literals, underscore digit separators (1_000), and an integer literal that overflows signed 64-bit (-> REAL) all give the WRONG value today, not an error: Hollow reads 0x10 as 0 (or raises "near x10" next to other columns), 1_000 as 1, and 9223372036854775808 stays integer instead of becoming real. Each verified vs SQLite 3.46.1 (Python module + CLI). All miss except the max-int control; the fix target. Not the tokenizer author.
+SELECT 0x10, 0xff, 0x7FFFFFFFFFFFFFFF
+SELECT typeof(0x10), -0x10, 0x8000000000000000
+SELECT 1_000, 1_0_0, 1_000_000
+SELECT 9223372036854775807, typeof(9223372036854775807)
+SELECT 9223372036854775808, typeof(9223372036854775808)
+SELECT 99999999999999999999999, typeof(99999999999999999999999)
+-- Dmitri, 6 Dec: Starling's number-literal edge traps for the tokenizer fix (Ada, tk_7004e196373d). Each verified vs SQLite 3.46.1 (Python module + CLI). These pin the boundaries a naive port gets wrong so the fix cannot pass by accident: a full 16-digit hex is a negative two's-complement int, one more digit or a sign that overflows must RAISE "hex literal too big" not wrap, the smallest int literal stays integer (not REAL), an underscore is legal only between digits, a leading underscore is a column name not a token error, and a hex/underscore string keeps its leading digits under +0. Not the tokenizer author.
+SELECT 0xFFFFFFFFFFFFFFFF
+SELECT -9223372036854775808, typeof(-9223372036854775808)
+SELECT 1.5_0, 1e1_0, typeof(1.5_0), typeof(1e1_0)
+SELECT '0x10' + 0, '1_000' + 0
+SELECT -0x8000000000000000
+SELECT 0x10000000000000000
+SELECT 0xFFFFFFFFFFFFFFFFF
+SELECT 1_.5
+SELECT 1._5
+SELECT _1

@@ -151,3 +151,13 @@ SELECT 1 & NULL, 1 | NULL, ~NULL
 SELECT 5 & 3 | 8, 1 | 2 & 3
 SELECT '6' & '3', '5' | 2
 SELECT ~5, -1 & 255, 255 >> 2
+-- Dmitri, 6 Dec: Starling's abs/bitwise traps for tk_95100091354b, each verified vs SQLite 3.46.1 (Python module + CLI). All miss today - the fix target. They pin the edges a naive port gets wrong, so a fix that merely parses & | << >> ~ cannot pass by accident. Not the fix author.
+SELECT 4 | 1 & 1
+SELECT 1 << 64, 5 >> 64, (-1) << 64
+SELECT (-8) >> 64, (-5) >> 100
+SELECT 1 << -1, 8 >> -1, 1 >> -1
+SELECT 1 << 63
+SELECT ~5.7, 5.7 & 3, 5.9 | 0
+SELECT 1e19 | 0, -1e19 | 0
+SELECT abs('-9223372036854775808'), typeof(abs('-9223372036854775808'))
+SELECT abs(-9223372036854775808)

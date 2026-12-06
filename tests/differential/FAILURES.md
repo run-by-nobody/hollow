@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-39 misses on 2026-12-06. Written by the harness.
+48 misses on 2026-12-06. Written by the harness.
 
 ## 04_arithmetic.sql:117 (Hollow error)
 
@@ -176,6 +176,69 @@
 
 - SQLite: `[(-6, 255, 63)]`
 - Hollow: `HollowError: unrecognized token: "~"`
+
+## 04_arithmetic.sql:155 (Hollow error)
+
+    SELECT 4 | 1 & 1
+
+- SQLite: `[(1,)]`
+- Hollow: `HollowError: unrecognized token: "|"`
+
+## 04_arithmetic.sql:156 (Hollow error)
+
+    SELECT 1 << 64, 5 >> 64, (-1) << 64
+
+- SQLite: `[(0, 0, 0)]`
+- Hollow: `HollowError: near "<": syntax error`
+
+## 04_arithmetic.sql:157 (Hollow error)
+
+    SELECT (-8) >> 64, (-5) >> 100
+
+- SQLite: `[(-1, -1)]`
+- Hollow: `HollowError: near ">": syntax error`
+
+## 04_arithmetic.sql:158 (Hollow error)
+
+    SELECT 1 << -1, 8 >> -1, 1 >> -1
+
+- SQLite: `[(0, 16, 2)]`
+- Hollow: `HollowError: near "<": syntax error`
+
+## 04_arithmetic.sql:159 (Hollow error)
+
+    SELECT 1 << 63
+
+- SQLite: `[(-9223372036854775808,)]`
+- Hollow: `HollowError: near "<": syntax error`
+
+## 04_arithmetic.sql:160 (Hollow error)
+
+    SELECT ~5.7, 5.7 & 3, 5.9 | 0
+
+- SQLite: `[(-6, 1, 5)]`
+- Hollow: `HollowError: unrecognized token: "~"`
+
+## 04_arithmetic.sql:161 (Hollow error)
+
+    SELECT 1e19 | 0, -1e19 | 0
+
+- SQLite: `[(9223372036854775807, -9223372036854775808)]`
+- Hollow: `HollowError: unrecognized token: "|"`
+
+## 04_arithmetic.sql:162 (different rows)
+
+    SELECT abs('-9223372036854775808'), typeof(abs('-9223372036854775808'))
+
+- SQLite: `[(9.223372036854776e+18, 'real')]`
+- Hollow: `[(9223372036854775808, 'integer')]`
+
+## 04_arithmetic.sql:163 (SQLite refuses it, Hollow answers)
+
+    SELECT abs(-9223372036854775808)
+
+- SQLite: `OperationalError: integer overflow`
+- Hollow: `[(9223372036854775808,)]`
 
 ## 15_constraints_defaults.sql:20 (Hollow error)
 

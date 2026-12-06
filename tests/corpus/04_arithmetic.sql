@@ -113,3 +113,23 @@ SELECT 'abc' LIKE 'A_C'
 SELECT 'abc' LIKE 'ab'
 SELECT 10 - - 3
 SELECT 2 + 3 AS five
+-- Dmitri, 5 Dec: CURRENT_DATE/CURRENT_TIME/CURRENT_TIMESTAMP keyword values (tk_4e67281b42b8). SQLite gives them as UTC text; these checks are stable at any instant, so the scoreboard is reproducible. All miss today: no such column. Not the fix author.
+SELECT typeof(CURRENT_DATE), length(CURRENT_DATE)
+SELECT typeof(CURRENT_TIME), length(CURRENT_TIME)
+SELECT typeof(CURRENT_TIMESTAMP), length(CURRENT_TIMESTAMP)
+SELECT substr(CURRENT_DATE, 5, 1), substr(CURRENT_DATE, 8, 1)
+SELECT substr(CURRENT_TIME, 3, 1), substr(CURRENT_TIME, 6, 1)
+SELECT substr(CURRENT_TIMESTAMP, 11, 1), substr(CURRENT_TIMESTAMP, 14, 1), substr(CURRENT_TIMESTAMP, 17, 1)
+SELECT CURRENT_DATE = substr(CURRENT_TIMESTAMP, 1, 10)
+-- Dmitri, 5 Dec: Starling's catch on tk_4e67281b42b8. A bare CURRENT_DATE is the keyword even when a column has that name; only a quoted or qualified name reads the column. Verified vs SQLite 3.46.1. Pins against a wrong "fall back only when no column matches" fix.
+CREATE TABLE curcol(CURRENT_DATE TEXT)
+INSERT INTO curcol VALUES ('col-val')
+SELECT length(CURRENT_DATE) FROM curcol
+SELECT CURRENT_DATE = substr(CURRENT_TIMESTAMP, 1, 10) FROM curcol
+SELECT "CURRENT_DATE" FROM curcol
+SELECT curcol.CURRENT_DATE FROM curcol
+-- Dmitri, 5 Dec: DEFAULT CURRENT_* fills on INSERT with the same UTC text shapes, one consistent instant per row (tk_4e67281b42b8). Verified vs SQLite 3.46.1.
+CREATE TABLE curdef(d TEXT DEFAULT CURRENT_DATE, t TEXT DEFAULT CURRENT_TIME, s TEXT DEFAULT CURRENT_TIMESTAMP)
+INSERT INTO curdef DEFAULT VALUES
+SELECT typeof(d), length(d), typeof(t), length(t), typeof(s), length(s) FROM curdef
+SELECT d = substr(s, 1, 10), t = substr(s, 12, 8) FROM curdef

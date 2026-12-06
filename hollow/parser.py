@@ -606,8 +606,18 @@ class Parser:
         return N.Between(left, low, self.comparison(), negated)
 
     def comparison(self):
-        left = self.additive()
+        left = self.bitwise()
         while self.tok.kind == 'OP' and self.tok.value in ('<', '<=', '>', '>='):
+            op = self.tok.value
+            self.i += 1
+            left = N.Binary(op, left, self.bitwise())
+        return left
+
+    def bitwise(self):
+        # & | << >> share one precedence level, left to right (SQLite), tighter
+        # than comparison and looser than + -. So 4|1&1 is (4|1)&1 = 1, not 5.
+        left = self.additive()
+        while self.tok.kind == 'OP' and self.tok.value in ('&', '|', '<<', '>>'):
             op = self.tok.value
             self.i += 1
             left = N.Binary(op, left, self.additive())
@@ -652,6 +662,8 @@ class Parser:
             return N.Unary('-', self.unary(collate))
         if self.op('+'):
             return self.unary(collate)
+        if self.op('~'):                             # bitwise NOT, binds like unary minus
+            return N.Unary('~', self.unary(collate))
         e = self.primary()
         while collate and self.at_collate():        # postfix: binds tighter than any binary operator
             e = N.Collate(e, self.collation_name())

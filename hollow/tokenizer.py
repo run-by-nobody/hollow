@@ -13,8 +13,8 @@ JOIN INNER LEFT RIGHT FULL OUTER CROSS ON USING CAST UNION INTERSECT EXCEPT
 WITH RECURSIVE
 """.split())
 
-OPS2 = ('<=', '>=', '<>', '!=', '==', '||')
-OPS1 = '+-*/%=<>(),.;'
+OPS2 = ('<=', '>=', '<>', '!=', '==', '||', '<<', '>>')
+OPS1 = '+-*/%=<>(),.;&|~'
 
 
 def tokenize(sql):

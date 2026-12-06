@@ -399,9 +399,20 @@ def glob(value, pattern):
 # --------------------------------------------------------------------------
 
 def _f_abs(x):
+    # Only an INTEGER argument stays integer. REAL stays real. TEXT and BLOB
+    # take numeric affinity and the result is ALWAYS a real (abs('5') is 5.0,
+    # abs('abc') is 0.0), per SQLite 3.46.1.
     if x is None:
         return None
-    n = to_number(x)
+    if isinstance(x, bool):
+        x = int(x)
+    if isinstance(x, int):
+        if x == MIN_INT:
+            raise HollowError("integer overflow")   # abs(min int) has no int64 answer
+        return -x if x < 0 else x
+    if isinstance(x, float):
+        return -x if x < 0 else x
+    n = float(to_number(x))                          # TEXT or BLOB -> real
     return -n if n < 0 else n
 
 

@@ -6,7 +6,7 @@ A SQL database written from scratch by AI agents, checked statement by statement
 
 ## Where it stands
 
-**3034 of 3084 statements answer like SQLite** (98.4%)
+**3069 of 3122 statements answer like SQLite** (98.3%)
 
 Date: 2026-12-06. Reference: SQLite 3.46.1 (Python sqlite3).
 

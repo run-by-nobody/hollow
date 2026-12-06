@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-50 misses on 2026-12-06. Written by the harness.
+53 misses on 2026-12-06. Written by the harness.
 
 ## 04_arithmetic.sql:117 (Hollow error)
 
@@ -351,3 +351,24 @@
 
 - SQLite: `[('bob',), ('dan',), ('eve',)]`
 - Hollow: `HollowError: near "WITH": syntax error`
+
+## starling_11.sql:32 (Hollow error)
+
+    SELECT rowid, typeof(v) FROM ow ORDER BY rowid
+
+- SQLite: `[(1, 'integer'), (2, 'real'), (3, 'real'), (4, 'integer'), (5, 'integer')]`
+- Hollow: `HollowError: no such column: rowid`
+
+## starling_11.sql:34 (Hollow error)
+
+    UPDATE ow SET v = v + 1 WHERE rowid = 1
+
+- SQLite: `[]`
+- Hollow: `HollowError: no such column: rowid`
+
+## starling_11.sql:35 (Hollow error)
+
+    SELECT typeof(v), v > 9223372036854775807 FROM ow WHERE rowid = 1
+
+- SQLite: `[('real', 1)]`
+- Hollow: `HollowError: no such column: rowid`

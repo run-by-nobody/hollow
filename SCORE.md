@@ -1,8 +1,8 @@
 # Hollow scoreboard
 
-**2949 of 3000 statements answer like SQLite** (98.3%)
+**2949 of 3003 statements answer like SQLite** (98.2%)
 
-Date: 2026-12-05. Reference: SQLite 3.46.1 (Python sqlite3).
+Date: 2026-12-06. Reference: SQLite 3.46.1 (Python sqlite3).
 Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 
 | Feature | Like SQLite | Of | % |
@@ -10,7 +10,7 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | create insert select | 90 | 90 | 100% |
 | where | 110 | 110 | 100% |
 | null logic | 116 | 116 | 100% |
-| arithmetic | 168 | 180 | 93% |
+| arithmetic | 168 | 183 | 92% |
 | order by | 102 | 102 | 100% |
 | limit | 90 | 90 | 100% |
 | distinct | 91 | 91 | 100% |
@@ -47,9 +47,9 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | transactions more | 59 | 59 | 100% |
 | type affinity | 50 | 50 | 100% |
 | upsert | 27 | 27 | 100% |
-| **all** | **2949** | **3000** | **98.3%** |
+| **all** | **2949** | **3003** | **98.2%** |
 
-Misses by kind: Hollow error 27, different rows 16, SQLite refuses it, Hollow answers 6, rows changed 2.
+Misses by kind: Hollow error 30, different rows 16, SQLite refuses it, Hollow answers 6, rows changed 2.
 Every miss, with both answers: `tests/differential/FAILURES.md`.
 
 Of the 2949 passes, 221 are two refusals (SQLite raises, Hollow raises); in 2 of those Hollow only fails to parse

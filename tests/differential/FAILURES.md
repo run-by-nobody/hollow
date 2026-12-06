@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-51 misses on 2026-12-05. Written by the harness.
+54 misses on 2026-12-06. Written by the harness.
 
 ## 04_arithmetic.sql:117 (Hollow error)
 
@@ -65,21 +65,42 @@
 - SQLite: `[(1,)]`
 - Hollow: `HollowError: no such column: CURRENT_TIMESTAMP`
 
+## 04_arithmetic.sql:132 (Hollow error)
+
+    SELECT typeof("CURRENT_DATE")
+
+- SQLite: `[('text',)]`
+- Hollow: `HollowError: no such column: CURRENT_DATE`
+
 ## 04_arithmetic.sql:133 (Hollow error)
+
+    SELECT "CURRENT_DATE"
+
+- SQLite: `[('CURRENT_DATE',)]`
+- Hollow: `HollowError: no such column: CURRENT_DATE`
+
+## 04_arithmetic.sql:134 (Hollow error)
+
+    SELECT "CURRENT_DATE" = 'CURRENT_DATE'
+
+- SQLite: `[(1,)]`
+- Hollow: `HollowError: no such column: CURRENT_DATE`
+
+## 04_arithmetic.sql:137 (Hollow error)
 
     INSERT INTO curdef DEFAULT VALUES
 
 - SQLite: `[]`
 - Hollow: `HollowError: no such column: CURRENT_DATE`
 
-## 04_arithmetic.sql:134 (different rows)
+## 04_arithmetic.sql:138 (different rows)
 
     SELECT typeof(d), length(d), typeof(t), length(t), typeof(s), length(s) FROM curdef
 
 - SQLite: `[('text', 10, 'text', 8, 'text', 19)]`
 - Hollow: `[]`
 
-## 04_arithmetic.sql:135 (different rows)
+## 04_arithmetic.sql:139 (different rows)
 
     SELECT d = substr(s, 1, 10), t = substr(s, 12, 8) FROM curdef
 

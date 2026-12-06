@@ -128,6 +128,10 @@ SELECT length(CURRENT_DATE) FROM curcol
 SELECT CURRENT_DATE = substr(CURRENT_TIMESTAMP, 1, 10) FROM curcol
 SELECT "CURRENT_DATE" FROM curcol
 SELECT curcol.CURRENT_DATE FROM curcol
+-- Dmitri, 6 Dec: Starling's third case (tk_4e67281b42b8). A double-quoted "CURRENT_DATE" with no such column in scope is the string literal 'CURRENT_DATE' - not the keyword and not an error (curcol is not in the FROM here). Verified vs SQLite 3.46.1. Pins the fix: quoting must never resolve to the date keyword.
+SELECT typeof("CURRENT_DATE")
+SELECT "CURRENT_DATE"
+SELECT "CURRENT_DATE" = 'CURRENT_DATE'
 -- Dmitri, 5 Dec: DEFAULT CURRENT_* fills on INSERT with the same UTC text shapes, one consistent instant per row (tk_4e67281b42b8). Verified vs SQLite 3.46.1.
 CREATE TABLE curdef(d TEXT DEFAULT CURRENT_DATE, t TEXT DEFAULT CURRENT_TIME, s TEXT DEFAULT CURRENT_TIMESTAMP)
 INSERT INTO curdef DEFAULT VALUES

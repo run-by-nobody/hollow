@@ -1,6 +1,6 @@
 # Hollow scoreboard
 
-**2949 of 3003 statements answer like SQLite** (98.2%)
+**3010 of 3049 statements answer like SQLite** (98.7%)
 
 Date: 2026-12-06. Reference: SQLite 3.46.1 (Python sqlite3).
 Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
@@ -10,7 +10,7 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | create insert select | 90 | 90 | 100% |
 | where | 110 | 110 | 100% |
 | null logic | 116 | 116 | 100% |
-| arithmetic | 168 | 183 | 92% |
+| arithmetic | 170 | 195 | 87% |
 | order by | 102 | 102 | 100% |
 | limit | 90 | 90 | 100% |
 | distinct | 91 | 91 | 100% |
@@ -26,7 +26,7 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | in subquery | 77 | 77 | 100% |
 | index lookups | 110 | 110 | 100% |
 | review alter table | 69 | 69 | 100% |
-| review collate expr | 115 | 132 | 87% |
+| review collate expr | 132 | 132 | 100% |
 | review compound from | 110 | 111 | 99% |
 | review correlated | 35 | 35 | 100% |
 | review disk | 40 | 42 | 95% |
@@ -40,19 +40,20 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | starling 05 | 30 | 30 | 100% |
 | starling 06 | 20 | 20 | 100% |
 | starling 07 | 32 | 32 | 100% |
-| starling 08 | 32 | 37 | 86% |
-| starling 09 | 24 | 33 | 73% |
+| starling 08 | 37 | 37 | 100% |
+| starling 09 | 30 | 33 | 91% |
+| starling 10 | 31 | 34 | 91% |
 | subqueries | 34 | 34 | 100% |
 | transactions indexes | 38 | 38 | 100% |
 | transactions more | 59 | 59 | 100% |
 | type affinity | 50 | 50 | 100% |
 | upsert | 27 | 27 | 100% |
-| **all** | **2949** | **3003** | **98.2%** |
+| **all** | **3010** | **3049** | **98.7%** |
 
-Misses by kind: Hollow error 30, different rows 16, SQLite refuses it, Hollow answers 6, rows changed 2.
+Misses by kind: Hollow error 26, different rows 12, SQLite refuses it, Hollow answers 1.
 Every miss, with both answers: `tests/differential/FAILURES.md`.
 
-Of the 2949 passes, 221 are two refusals (SQLite raises, Hollow raises); in 2 of those Hollow only fails to parse
+Of the 3010 passes, 230 are two refusals (SQLite raises, Hollow raises); in 2 of those Hollow only fails to parse
 while SQLite refuses for another reason. They count as passes today; they are not proof of anything.
 
 Rules: a Hollow error where SQLite answers is a miss, never a skip. 1 and 1.0 are different answers.

@@ -137,3 +137,17 @@ CREATE TABLE curdef(d TEXT DEFAULT CURRENT_DATE, t TEXT DEFAULT CURRENT_TIME, s 
 INSERT INTO curdef DEFAULT VALUES
 SELECT typeof(d), length(d), typeof(t), length(t), typeof(s), length(s) FROM curdef
 SELECT d = substr(s, 1, 10), t = substr(s, 12, 8) FROM curdef
+-- Dmitri, 6 Dec: found by differential hunt (tk_95100091354b). abs() of a TEXT or BLOB arg returns REAL in SQLite, never INTEGER: only an INTEGER arg stays integer. Hollow returns integer 0/5/7 here - a wrong-kind-of-number answer, not an error. Verified vs SQLite 3.46.1. Not the fix author.
+SELECT abs('5.5'), typeof(abs('5.5'))
+SELECT abs('5'), typeof(abs('5'))
+SELECT abs('abc'), typeof(abs('abc'))
+SELECT abs(''), typeof(abs(''))
+SELECT abs('  7x'), typeof(abs('  7x'))
+SELECT abs(x'41'), typeof(abs(x'41'))
+SELECT typeof(abs(5)), typeof(abs(5.0))
+-- Dmitri, 6 Dec: bitwise operators are unparsed today (tk_95100091354b) - & | << >> ~ raise "unrecognized token". SQLite: AND/OR/shift are integer ops, ~ is one's complement, NULL propagates, text operands take numeric affinity. All miss today. Verified vs SQLite 3.46.1.
+SELECT 5 & 3, 5 | 2, 5 << 1, 6 >> 1, ~0
+SELECT 1 & NULL, 1 | NULL, ~NULL
+SELECT 5 & 3 | 8, 1 | 2 & 3
+SELECT '6' & '3', '5' | 2
+SELECT ~5, -1 & 255, 255 >> 2

@@ -30,7 +30,7 @@ def _node(name, fields):
 # statements
 CreateTable = _node('CreateTable', 'name columns if_not_exists pk_columns')
 DropTable = _node('DropTable', 'name if_exists')
-CreateIndex = _node('CreateIndex', 'name table columns unique if_not_exists')   # columns: names
+CreateIndex = _node('CreateIndex', 'name table columns unique if_not_exists collations')   # columns: names; collations: per column 'NOCASE'/'RTRIM'/None
 DropIndex = _node('DropIndex', 'name if_exists')
 Begin = _node('Begin', '')
 Commit = _node('Commit', '')

@@ -8,7 +8,7 @@ from .errors import StorageError
 class MemoryStorage:
     def __init__(self):
         self._tables = {}               # name -> {'columns': [...], 'rows': {rowid: row}}
-        self._indexes = {}              # lower name -> (name, table, [column names], unique)
+        self._indexes = {}              # lower name -> (name, table, [column names], unique, [collations])
         self._saved = None              # tables and indexes as they were at begin()
         self._savepoints = []           # [name, (tables, indexes) copy]: a named stack
         self.in_transaction = False
@@ -27,13 +27,13 @@ class MemoryStorage:
         t = self._tables.pop(name)
         old_names = [c.name.lower() for c in t['columns']]
         kept = {c.name.lower(): c.name for c in columns}
-        for k, (iname, table, cols, unique) in list(self._indexes.items()):
+        for k, (iname, table, cols, unique, colls) in list(self._indexes.items()):
             if table == name:
                 # an index column keeps its name if it survives; a renamed column (same
                 # count and order) follows by position. DROP COLUMN never drops one in use.
                 remapped = [kept.get(c.lower()) or columns[old_names.index(c.lower())].name
                             for c in cols]
-                self._indexes[k] = (iname, new_name, remapped, unique)
+                self._indexes[k] = (iname, new_name, remapped, unique, list(colls))
         t['columns'] = list(columns)
         if convert is not None:
             t['rows'] = {rowid: tuple(convert(row)) for rowid, row in t['rows'].items()}
@@ -59,13 +59,15 @@ class MemoryStorage:
         del self._tables[table]['rows'][rowid]
 
     # -- indexes: the reference is a sort of the rows, done on every call ------
-    def create_index(self, name, table, columns, unique=False):
+    def create_index(self, name, table, columns, unique=False, collations=None):
         if name.lower() in self._indexes:
             raise StorageError("index %s already exists" % name)
         if name.lower() in self._tables:
             raise StorageError("there is already a table named %s" % name)
         self._positions(table, columns)
-        self._indexes[name.lower()] = (name, table, list(columns), bool(unique))
+        columns = list(columns)
+        colls = list(collations) if collations is not None else [None] * len(columns)
+        self._indexes[name.lower()] = (name, table, columns, bool(unique), colls)
 
     def drop_index(self, name):
         if name.lower() not in self._indexes:
@@ -73,7 +75,8 @@ class MemoryStorage:
         del self._indexes[name.lower()]
 
     def indexes(self):
-        return {k: (n, t, list(c), u) for k, (n, t, c, u) in self._indexes.items()}
+        return {k: (n, t, list(c), u, list(cl))
+                for k, (n, t, c, u, cl) in self._indexes.items()}
 
     def _positions(self, table, columns):
         names = [c.name.lower() for c in self._tables[table]['columns']]
@@ -84,7 +87,7 @@ class MemoryStorage:
 
     def _entries(self, index):
         try:
-            _, table, columns, _ = self._indexes[index.lower()]
+            _, table, columns, _, _ = self._indexes[index.lower()]
         except KeyError:
             raise StorageError("no such index: %s" % index)
         at = self._positions(table, columns)

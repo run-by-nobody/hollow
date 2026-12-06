@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-54 misses on 2026-12-06. Written by the harness.
+39 misses on 2026-12-06. Written by the harness.
 
 ## 04_arithmetic.sql:117 (Hollow error)
 
@@ -107,6 +107,76 @@
 - SQLite: `[(1, 1)]`
 - Hollow: `[]`
 
+## 04_arithmetic.sql:142 (different rows)
+
+    SELECT abs('5'), typeof(abs('5'))
+
+- SQLite: `[(5.0, 'real')]`
+- Hollow: `[(5, 'integer')]`
+
+## 04_arithmetic.sql:143 (different rows)
+
+    SELECT abs('abc'), typeof(abs('abc'))
+
+- SQLite: `[(0.0, 'real')]`
+- Hollow: `[(0, 'integer')]`
+
+## 04_arithmetic.sql:144 (different rows)
+
+    SELECT abs(''), typeof(abs(''))
+
+- SQLite: `[(0.0, 'real')]`
+- Hollow: `[(0, 'integer')]`
+
+## 04_arithmetic.sql:145 (different rows)
+
+    SELECT abs('  7x'), typeof(abs('  7x'))
+
+- SQLite: `[(7.0, 'real')]`
+- Hollow: `[(7, 'integer')]`
+
+## 04_arithmetic.sql:146 (different rows)
+
+    SELECT abs(x'41'), typeof(abs(x'41'))
+
+- SQLite: `[(0.0, 'real')]`
+- Hollow: `[(0, 'integer')]`
+
+## 04_arithmetic.sql:149 (Hollow error)
+
+    SELECT 5 & 3, 5 | 2, 5 << 1, 6 >> 1, ~0
+
+- SQLite: `[(1, 7, 10, 3, -1)]`
+- Hollow: `HollowError: unrecognized token: "&"`
+
+## 04_arithmetic.sql:150 (Hollow error)
+
+    SELECT 1 & NULL, 1 | NULL, ~NULL
+
+- SQLite: `[(None, None, None)]`
+- Hollow: `HollowError: unrecognized token: "&"`
+
+## 04_arithmetic.sql:151 (Hollow error)
+
+    SELECT 5 & 3 | 8, 1 | 2 & 3
+
+- SQLite: `[(9, 3)]`
+- Hollow: `HollowError: unrecognized token: "&"`
+
+## 04_arithmetic.sql:152 (Hollow error)
+
+    SELECT '6' & '3', '5' | 2
+
+- SQLite: `[(2, 7)]`
+- Hollow: `HollowError: unrecognized token: "&"`
+
+## 04_arithmetic.sql:153 (Hollow error)
+
+    SELECT ~5, -1 & 255, 255 >> 2
+
+- SQLite: `[(-6, 255, 63)]`
+- Hollow: `HollowError: unrecognized token: "~"`
+
 ## 15_constraints_defaults.sql:20 (Hollow error)
 
     SELECT rowid, code FROM c ORDER BY rowid
@@ -163,167 +233,6 @@
 - SQLite: `[('text', 10)]`
 - Hollow: `[]`
 
-## 29_review_collate_expr.sql:92 (different rows)
-
-    SELECT max('a', 'B' COLLATE NOCASE), min('a' COLLATE NOCASE, 'B'), max('a', 'B'), min('a', 'B'), max(s, n), min(n, s) FROM w WHERE id = 3
-
-- SQLite: `[('B', 'a', 'a', 'B', 'banana', 'banana')]`
-- Hollow: `[('a', 'B', 'a', 'B', 'banana', 'BANANA')]`
-
-## 29_review_collate_expr.sql:99 (SQLite refuses it, Hollow answers)
-
-    CREATE UNIQUE INDEX w_s_u ON w (s COLLATE NOCASE)
-
-- SQLite: `IntegrityError: UNIQUE constraint failed: w.s`
-- Hollow: `[]`
-
-## 29_review_collate_expr.sql:100 (SQLite refuses it, Hollow answers)
-
-    CREATE UNIQUE INDEX w_s_rt ON w (s COLLATE RTRIM)
-
-- SQLite: `IntegrityError: UNIQUE constraint failed: w.s`
-- Hollow: `[]`
-
-## 29_review_collate_expr.sql:104 (SQLite refuses it, Hollow answers)
-
-    INSERT INTO u (s) VALUES ('ONE')
-
-- SQLite: `IntegrityError: UNIQUE constraint failed: u.s`
-- Hollow: `[]`
-
-## 29_review_collate_expr.sql:106 (SQLite refuses it, Hollow answers)
-
-    UPDATE u SET s = 'TWO' WHERE id = 1
-
-- SQLite: `IntegrityError: UNIQUE constraint failed: u.s`
-- Hollow: `[]`
-
-## 29_review_collate_expr.sql:107 (Hollow error)
-
-    UPDATE u SET s = 'ONE' WHERE id = 1
-
-- SQLite: `[]`
-- Hollow: `HollowError: UNIQUE constraint failed: u.s`
-
-## 29_review_collate_expr.sql:108 (different rows)
-
-    SELECT id, s FROM u ORDER BY id
-
-- SQLite: `[(1, 'ONE'), (2, 'two'), (3, 'Two ')]`
-- Hollow: `[(1, 'TWO'), (2, 'two'), (3, 'ONE'), (4, 'Two ')]`
-
-## 29_review_collate_expr.sql:109 (different rows)
-
-    SELECT id FROM u WHERE s = 'one' COLLATE NOCASE
-
-- SQLite: `[(1,)]`
-- Hollow: `[(3,)]`
-
-## 29_review_collate_expr.sql:122 (rows changed: SQLite 1, Hollow 2)
-
-    INSERT OR IGNORE INTO uc (s) VALUES ('ONE'), ('three')
-
-- SQLite: `[]`
-- Hollow: `[]`
-
-## 29_review_collate_expr.sql:123 (different rows)
-
-    SELECT id, s FROM uc ORDER BY id
-
-- SQLite: `[(1, 'One'), (2, 'two'), (3, 'three')]`
-- Hollow: `[(1, 'One'), (2, 'two'), (3, 'ONE'), (4, 'three')]`
-
-## 29_review_collate_expr.sql:125 (different rows)
-
-    SELECT id, s FROM uc ORDER BY id
-
-- SQLite: `[(1, 'One'), (3, 'three'), (4, 'TWO')]`
-- Hollow: `[(1, 'One'), (2, 'two'), (3, 'ONE'), (4, 'three'), (5, 'TWO')]`
-
-## 29_review_collate_expr.sql:127 (different rows)
-
-    SELECT id, s FROM uc ORDER BY id
-
-- SQLite: `[(1, 'upd'), (3, 'three'), (4, 'TWO')]`
-- Hollow: `[(1, 'One'), (2, 'two'), (3, 'ONE'), (4, 'three'), (5, 'TWO'), (6, 'one')]`
-
-## 29_review_collate_expr.sql:128 (SQLite refuses it, Hollow answers)
-
-    INSERT INTO uc (s) VALUES ('four'), ('THREE')
-
-- SQLite: `IntegrityError: UNIQUE constraint failed: uc.s`
-- Hollow: `[]`
-
-## 29_review_collate_expr.sql:129 (different rows)
-
-    SELECT id, s FROM uc ORDER BY id
-
-- SQLite: `[(1, 'upd'), (3, 'three'), (4, 'TWO')]`
-- Hollow: `[(1, 'One'), (2, 'two'), (3, 'ONE'), (4, 'three'), (5, 'TWO'), (6, 'one'), ... 8 rows]`
-
-## 29_review_collate_expr.sql:133 (rows changed: SQLite 1, Hollow 2)
-
-    INSERT OR IGNORE INTO ur (s) VALUES ('pad  '), ('other')
-
-- SQLite: `[]`
-- Hollow: `[]`
-
-## 29_review_collate_expr.sql:134 (different rows)
-
-    SELECT id, s FROM ur ORDER BY id
-
-- SQLite: `[(1, 'pad'), (2, 'other')]`
-- Hollow: `[(1, 'pad'), (2, 'pad  '), (3, 'other')]`
-
-## 29_review_collate_expr.sql:135 (different rows)
-
-    SELECT max('B', 'a' COLLATE NOCASE), min('B', 'a' COLLATE NOCASE), max('a', 'A' COLLATE NOCASE), min('a', 'A' COLLATE NOCASE)
-
-- SQLite: `[('B', 'a', 'a', 'A')]`
-- Hollow: `[('a', 'B', 'a', 'A')]`
-
-## starling_08.sql:20 (Hollow error)
-
-    WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 5) SELECT group_concat(n, ',') FROM c
-
-- SQLite: `[('1,2,3,4,5',)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
-## starling_08.sql:21 (Hollow error)
-
-    WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT n FROM c LIMIT 3
-
-- SQLite: `[(1,), (2,), (3,)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
-## starling_08.sql:22 (Hollow error)
-
-    WITH RECURSIVE f(n, x) AS (SELECT 1, 1 UNION ALL SELECT n + 1, x * (n + 1) FROM f WHERE n < 10) SELECT x FROM f WHERE n = 10
-
-- SQLite: `[(3628800,)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
-## starling_08.sql:23 (Hollow error)
-
-    WITH RECURSIVE u(v) AS (SELECT 1 UNION SELECT (v + 1) % 3 FROM u) SELECT v FROM u ORDER BY v
-
-- SQLite: `[(0,), (1,), (2,)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
-## starling_08.sql:24 (Hollow error)
-
-    WITH RECURSIVE ch(id, name, lvl) AS (SELECT id, name, 0 FROM emp WHERE boss IS NULL UNION ALL SELECT e.id, e.name, ch.lvl + 1 FROM emp e JOIN ch ON e.boss = ch.id) SELECT name, lvl FROM ch ORDER BY lvl, id
-
-- SQLite: `[('Ann', 0), ('Bo', 1), ('Cy', 1), ('Di', 1), ('Ed', 2), ('Fay', 2), ... 7 rows]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
-## starling_09.sql:5 (Hollow error)
-
-    WITH t AS (SELECT id, v FROM s WHERE v > 10) SELECT a.id, b.id FROM t a JOIN t b ON a.v = b.v AND a.id < b.id ORDER BY a.id
-
-- SQLite: `[(2, 3)]`
-- Hollow: `HollowError: no such table: t`
-
 ## starling_09.sql:10 (Hollow error)
 
     SELECT (WITH t AS (SELECT max(v) AS m FROM s) SELECT m FROM t)
@@ -331,47 +240,12 @@
 - SQLite: `[(30,)]`
 - Hollow: `HollowError: near "WITH": syntax error`
 
-## starling_09.sql:11 (Hollow error)
-
-    WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT n FROM r) SELECT count(*) FROM r
-
-- SQLite: `[(1,)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
-## starling_09.sql:12 (Hollow error)
-
-    WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT 1 UNION SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r ORDER BY n
-
-- SQLite: `[(1,), (2,), (3,)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
-## starling_09.sql:13 (Hollow error)
-
-    WITH RECURSIVE reach(node) AS (SELECT 1 UNION SELECT dst FROM edge JOIN reach ON src = node) SELECT group_concat(node, ',') FROM (SELECT node FROM reach ORDER BY node)
-
-- SQLite: `[('1,2,3,4',)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
-## starling_09.sql:14 (Hollow error)
-
-    WITH RECURSIVE path(node, depth) AS (SELECT 1, 0 UNION ALL SELECT dst, depth + 1 FROM edge JOIN path ON src = node WHERE depth < 4) SELECT depth, count(*) FROM path GROUP BY depth ORDER BY depth
-
-- SQLite: `[(0, 1), (1, 1), (2, 1), (3, 2), (4, 2)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
-## starling_09.sql:15 (Hollow error)
-
-    WITH RECURSIVE fib(a, b) AS (SELECT 0, 1 UNION ALL SELECT b, a + b FROM fib WHERE b < 50) SELECT group_concat(a, ' ') FROM fib
-
-- SQLite: `[('0 1 1 2 3 5 8 13 21 34',)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
-
 ## starling_09.sql:16 (Hollow error)
 
     WITH RECURSIVE r(n) AS (SELECT 10 UNION ALL SELECT n - 3 FROM r WHERE n > 0 ORDER BY 1 LIMIT 3) SELECT n FROM r
 
 - SQLite: `[(10,), (7,), (4,)]`
-- Hollow: `HollowError: WITH RECURSIVE is not supported yet`
+- Hollow: `HollowError: WITH RECURSIVE with ORDER BY on the body is not supported`
 
 ## starling_09.sql:27 (Hollow error)
 
@@ -379,3 +253,24 @@
 
 - SQLite: `[(None, 15, 3), ('x', 50, 1), ('y', 35, 2)]`
 - Hollow: `HollowError: no such function: row_number`
+
+## starling_10.sql:23 (Hollow error)
+
+    WITH RECURSIVE t(id, name, lvl) AS (SELECT id, name, 0 FROM emp WHERE boss IS NULL UNION ALL SELECT emp.id, emp.name, lvl + 1 FROM emp JOIN t ON emp.boss = t.id ORDER BY 3 DESC, 2) SELECT group_concat(name, ',') FROM t
+
+- SQLite: `[('ann,bob,dan,eve,cat,fay',)]`
+- Hollow: `HollowError: WITH RECURSIVE with ORDER BY on the body is not supported`
+
+## starling_10.sql:24 (Hollow error)
+
+    WITH RECURSIVE t(id, name, lvl) AS (SELECT id, name, 0 FROM emp WHERE boss IS NULL UNION ALL SELECT emp.id, emp.name, lvl + 1 FROM emp JOIN t ON emp.boss = t.id ORDER BY 3, 2) SELECT group_concat(name, ',') FROM t
+
+- SQLite: `[('ann,bob,cat,dan,fay,eve',)]`
+- Hollow: `HollowError: WITH RECURSIVE with ORDER BY on the body is not supported`
+
+## starling_10.sql:26 (Hollow error)
+
+    SELECT name FROM emp WHERE id IN (WITH RECURSIVE d(x) AS (SELECT 2 UNION SELECT emp.id FROM emp JOIN d ON emp.boss = x) SELECT x FROM d) ORDER BY id
+
+- SQLite: `[('bob',), ('dan',), ('eve',)]`
+- Hollow: `HollowError: near "WITH": syntax error`

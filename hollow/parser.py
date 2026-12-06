@@ -197,15 +197,19 @@ class Parser:
         table = self.ident()
         self.expect_op('(')
         cols = []
+        collations = []
         while True:
             cols.append(self.ident())
             if self.at_collate():               # CREATE INDEX ... (col COLLATE NOCASE)
-                self.collation_name()           # accepted; the index is on the column itself
+                c = self.collation_name().upper()  # the index column compares in this collation
+                collations.append(c if c in ('NOCASE', 'RTRIM') else None)
+            else:
+                collations.append(None)
             self.kw('ASC') or self.kw('DESC')
             if not self.op(','):
                 break
         self.expect_op(')')
-        return N.CreateIndex(name, table, cols, unique, ine)
+        return N.CreateIndex(name, table, cols, unique, ine, collations)
 
     def create_table(self):
         ine = self.kw('IF', 'NOT', 'EXISTS')

@@ -5,7 +5,7 @@ A statement that fails changes nothing: every check is done before the first wri
 """
 from . import nodes as N
 from .errors import HollowError
-from .expr import collation_of, evaluate, fold, sort_key, to_num, to_text, truthy
+from .expr import collation_of, evaluate, fold, is_aggregate, sort_key, to_num, to_text, truthy
 from .parser import Parser, parse
 from .select import EMPTY, Result, RowEnv, Scope, run_select
 
@@ -125,9 +125,9 @@ class Database:
 
     def _with(self, stmt):
         """Run a WITH query. Each CTE is run once into a named frame of rows; a later CTE and
-        the main query (and their subqueries) see it as a table. Non-recursive only for now."""
-        if stmt.recursive:
-            raise HollowError("WITH RECURSIVE is not supported yet")
+        the main query (and their subqueries) see it as a table. A CTE whose body references
+        its own name is run iteratively (see _run_recursive_cte), with or without the RECURSIVE
+        keyword, since SQLite recurses whenever the name appears in its own definition."""
         stack = getattr(self, "_cte_stack", None)
         if stack is None:
             stack = self._cte_stack = []
@@ -135,20 +135,239 @@ class Database:
         stack.append(frame)
         try:
             for cte in stmt.ctes:
-                res = run_select(self, cte.select)
-                if cte.columns is not None:
-                    if len(cte.columns) != len(res.columns):
-                        raise HollowError(
-                            "table %s has %d values for %d columns"
-                            % (cte.name, len(res.columns), len(cte.columns)))
-                    names = list(cte.columns)
+                key = cte.name.lower()
+                if self._cte_is_recursive(cte.select, key):
+                    cap = self._outer_row_cap(stmt, key) if len(stmt.ctes) == 1 else None
+                    names, affs, rows = self._run_recursive_cte(cte, key, frame, cap)
                 else:
-                    names = list(res.columns)
-                frame[cte.name.lower()] = (names, list(res.affinities),
-                                           [tuple(r) for r in res.rows])
+                    res = run_select(self, cte.select)
+                    if cte.columns is not None:
+                        if len(cte.columns) != len(res.columns):
+                            raise HollowError(
+                                "table %s has %d values for %d columns"
+                                % (cte.name, len(res.columns), len(cte.columns)))
+                        names = list(cte.columns)
+                    else:
+                        names = list(res.columns)
+                    affs = list(res.affinities)
+                    rows = [tuple(r) for r in res.rows]
+                frame[key] = (names, affs, rows)
             return run_select(self, stmt.query)
         finally:
             stack.pop()
+
+    @staticmethod
+    def _cte_is_recursive(select, key):
+        """True when the select's body names `key` as a table anywhere (its own name): then
+        the CTE is recursive. A plain CTE under WITH RECURSIVE never hits this."""
+        found = []
+
+        def walk(node):
+            if found or node is None:
+                return
+            if isinstance(node, N.TableRef):
+                if node.name.lower() == key:
+                    found.append(True)
+                return
+            if isinstance(node, N.Node):
+                for f in node.fields:
+                    walk(getattr(node, f, None))
+            elif isinstance(node, (list, tuple)):
+                for x in node:
+                    walk(x)
+
+        walk(select)
+        return bool(found)
+
+    @staticmethod
+    def _lit_int(node):
+        """An integer literal's value, or None if the node is not a non-negative int literal."""
+        return node.value if isinstance(node, N.Literal) and isinstance(node.value, int) else None
+
+    @classmethod
+    def _count_self_refs(cls, select, key):
+        """How many times `key` appears as a table name in the select's body."""
+        n = [0]
+
+        def walk(node):
+            if node is None:
+                return
+            if isinstance(node, N.TableRef):
+                if node.name.lower() == key:
+                    n[0] += 1
+                return
+            if isinstance(node, N.Node):
+                for f in node.fields:
+                    walk(getattr(node, f, None))
+            elif isinstance(node, (list, tuple)):
+                for x in node:
+                    walk(x)
+
+        walk(select)
+        return n[0]
+
+    @classmethod
+    def _flatten_compound(cls, node):
+        """A compound body as [(op, select), ...], left to right; the first op is None."""
+        if isinstance(node, N.Compound):
+            return cls._flatten_compound(node.left) + [(node.op, node.right)]
+        return [(None, node)]
+
+    @staticmethod
+    def _build_compound(terms):
+        """Rebuild a left-chained Compound (or a single Select) from flattened terms."""
+        node = terms[0][1]
+        for op, sel in terms[1:]:
+            node = N.Compound(op, node, sel, None, None, None)
+        return node
+
+    @classmethod
+    def _outer_row_cap(cls, stmt, key):
+        """When the whole WITH query is just SELECT <cols> FROM <this recursive cte> LIMIT k
+        (no WHERE/ORDER BY/GROUP BY/HAVING/DISTINCT/window/aggregate), the recursion only
+        needs the first k (+offset) rows: return that count. This answers like SQLite's lazy
+        LIMIT for an otherwise-unbounded body (SELECT n+1 FROM c read by LIMIT 3). Else None."""
+        q = stmt.query
+        if not isinstance(q, N.Select):
+            return None
+        if not isinstance(q.from_, N.TableRef) or q.from_.name.lower() != key:
+            return None
+        if getattr(q, "where", None) is not None:
+            return None
+        if q.group_by or q.having or q.order_by or q.distinct or q.window:
+            return None
+        if q.limit is None:
+            return None
+
+        found_agg = []
+
+        def walk(node):
+            if found_agg or node is None:
+                return
+            if is_aggregate(node):
+                found_agg.append(True)
+                return
+            if isinstance(node, N.Node):
+                for f in node.fields:
+                    walk(getattr(node, f, None))
+            elif isinstance(node, (list, tuple)):
+                for x in node:
+                    walk(x)
+
+        for item in q.items:
+            walk(getattr(item, "expr", None))
+        if found_agg:
+            return None
+
+        def lit_int(node):
+            return node.value if isinstance(node, N.Literal) and isinstance(node.value, int) else None
+
+        lim = lit_int(q.limit)
+        if lim is None or lim < 0:
+            return None
+        off = 0
+        if q.offset is not None:
+            off = lit_int(q.offset)
+            if off is None or off < 0:
+                return None
+        return lim + off
+
+    def _run_recursive_cte(self, cte, key, frame, cap=None):
+        """Run a recursive CTE. The body is a compound: the terms that do not name the CTE
+        are the anchor (run once to seed the table); the rest are the recursive part, run
+        over and over against only the rows added in the previous round, until no new row
+        appears. UNION dedups against every row seen so far; UNION ALL keeps them all.
+        `cap` (from _outer_row_cap) stops once that many rows exist, for a lazy outer LIMIT.
+        An unbounded recursion with no cap is cut after a hard limit and reported, not hung."""
+        body = cte.select
+        # LIMIT/OFFSET on the body caps the whole recursion: produce body_off+body_lim rows,
+        # then keep the [body_off : body_off+body_lim] slice (SQLite's LIMIT on a recursive
+        # body). ORDER BY on the body reorders the recursion queue - a different feature we do
+        # not model yet, so refuse it rather than answer wrongly.
+        body_lim = body_off = None
+        if isinstance(body, N.Compound):
+            if body.order_by:
+                raise HollowError("WITH RECURSIVE with ORDER BY on the body is not supported")
+            if body.limit is not None:
+                body_lim = self._lit_int(body.limit)
+                if body_lim is None or body_lim < 0:
+                    raise HollowError(
+                        "WITH RECURSIVE with a non-constant LIMIT on the body is not supported")
+                body_off = 0
+                if body.offset is not None:
+                    body_off = self._lit_int(body.offset)
+                    if body_off is None or body_off < 0:
+                        raise HollowError(
+                            "WITH RECURSIVE with a non-constant OFFSET on the body is not supported")
+        terms = self._flatten_compound(body)
+        split = None
+        for i, (_op, sel) in enumerate(terms):
+            if self._cte_is_recursive(sel, key):
+                split = i
+                break
+        if not split:            # no anchor, or the whole body self-references
+            raise HollowError("recursive reference in a CTE must have a non-recursive anchor")
+        anchor_terms, recursive_terms = terms[:split], terms[split:]
+        for _op, sel in recursive_terms:
+            if self._count_self_refs(sel, key) > 1:
+                # SQLite refuses more than one reference to the recursive table in one term.
+                raise HollowError("multiple references to recursive table: %s" % cte.name)
+        dedup = (recursive_terms[0][0] or "").upper() != "UNION ALL"   # UNION dedups
+        # A body LIMIT fixes how many rows to produce; the outer-LIMIT cap is then redundant
+        # (the outer query still applies its own LIMIT to the finished table).
+        final_slice = None
+        if body_lim is not None:
+            cap = body_off + body_lim
+            final_slice = (body_off, body_off + body_lim)
+
+        res = run_select(self, self._build_compound(anchor_terms))
+        if cte.columns is not None:
+            if len(cte.columns) != len(res.columns):
+                raise HollowError("table %s has %d values for %d columns"
+                                  % (cte.name, len(res.columns), len(cte.columns)))
+            names = list(cte.columns)
+        else:
+            names = list(res.columns)
+        affs = list(res.affinities)
+
+        seen = set()
+        all_rows = []
+
+        def add(r):
+            r = tuple(r)
+            if dedup:
+                k = tuple(sort_key(fold(v, None)) for v in r)
+                if k in seen:
+                    return None
+                seen.add(k)
+            all_rows.append(r)
+            return r
+
+        prev = [r for r in (add(row) for row in res.rows) if r is not None]
+        # A cap from the outer LIMIT answers like SQLite's lazy LIMIT; with no cap, a hard
+        # ceiling keeps a runaway recursion to one miss (under the harness timeout), not a hang.
+        MAX_ROWS = 100000
+        while prev and (cap is None or len(all_rows) < cap):
+            frame[key] = (names, affs, prev)
+            nxt = []
+            for _op, sel in recursive_terms:
+                rres = run_select(self, sel)
+                for row in rres.rows:
+                    if cap is not None and len(all_rows) >= cap:
+                        break
+                    if len(all_rows) >= MAX_ROWS:
+                        raise HollowError("recursive CTE %s did not terminate" % cte.name)
+                    r = add(row)
+                    if r is not None:
+                        nxt.append(r)
+                if cap is not None and len(all_rows) >= cap:
+                    break
+            prev = nxt
+        if final_slice is not None:
+            all_rows = all_rows[final_slice[0]:final_slice[1]]
+        elif cap is not None:
+            all_rows = all_rows[:cap]
+        return names, affs, all_rows
 
     # -- transactions (storage does the work: begin / commit / rollback, by Boris)
     def _begin(self, stmt):
@@ -188,7 +407,12 @@ class Database:
     def _load_indexes(self):
         listed = getattr(self.storage, 'indexes', None)
         found = listed() if listed is not None else {}
-        self._indexes = {k: (n, t.lower(), tuple(c), bool(u)) for k, (n, t, c, u) in found.items()}
+        self._indexes = {}
+        for k, entry in found.items():
+            n, t, c, u = entry[0], entry[1], entry[2], entry[3]
+            colls = entry[4] if len(entry) > 4 else None   # older backends: no collations
+            colls = tuple(colls) if colls is not None else (None,) * len(c)
+            self._indexes[k] = (n, t.lower(), tuple(c), bool(u), colls)
 
     # -- DDL
     def _create(self, stmt):
@@ -247,12 +471,15 @@ class Database:
             if c is None:
                 raise HollowError('no such column: %s' % n)
             names.append(c.name)
-        entry = (stmt.name, table, tuple(names), bool(stmt.unique))
+        stmt_colls = getattr(stmt, 'collations', None) or [None] * len(names)
+        collations = tuple(stmt_colls)
+        entry = (stmt.name, table, tuple(names), bool(stmt.unique), collations)
         if stmt.unique:
             # the rows already there must satisfy it, or the index is refused
             self._check_indexes(stmt.table, cols, [row for _, row in self.storage.scan(table)],
                                 [entry])
-        self.storage.create_index(stmt.name, table, list(names), bool(stmt.unique))
+        self.storage.create_index(stmt.name, table, list(names), bool(stmt.unique),
+                                  list(collations))
         self._load_indexes()
         self._keys.pop(table, None)
         return Result()
@@ -269,12 +496,17 @@ class Database:
         return Result()
 
     def _unique_indexes(self, table, cols):
-        """The UNIQUE indexes of a table as (index entry, column positions, collations)."""
+        """The UNIQUE indexes of a table as (index entry, column positions, collations).
+        An explicit COLLATE on the index column wins; otherwise the column's declared
+        collation is used (CREATE UNIQUE INDEX ... (s COLLATE NOCASE) folds case even
+        when s itself is BINARY)."""
         out = []
         for entry in self._indexes.values():
             if entry[1] == table and entry[3]:
                 positions = [self._position(table, cols, n) for n in entry[2]]
-                colls = [collation_of(cols[p].type) for p in positions]
+                idx_colls = entry[4]
+                colls = [idx_colls[j] or collation_of(cols[p].type)
+                         for j, p in enumerate(positions)]
                 out.append((entry, positions, colls))
         return out
 
@@ -294,9 +526,13 @@ class Database:
         if entries is None:
             triples = self._unique_indexes(table.lower(), cols)
         else:
-            triples = [(e, [self._position(table, cols, n) for n in e[2]],
-                         [collation_of(cols[self._position(table, cols, n)].type) for n in e[2]])
-                        for e in entries]
+            triples = []
+            for e in entries:
+                positions = [self._position(table, cols, n) for n in e[2]]
+                idx_colls = e[4] if len(e) > 4 else [None] * len(positions)
+                colls = [idx_colls[j] or collation_of(cols[p].type)
+                         for j, p in enumerate(positions)]
+                triples.append((e, positions, colls))
         for entry, positions, colls in triples:
             seen = set()
             for r in rows:
@@ -334,8 +570,8 @@ class Database:
                 raise HollowError('cannot drop column "%s": PRIMARY KEY' % stmt.arg1)
             if cols[i].unique:
                 raise HollowError('cannot drop column "%s": UNIQUE' % stmt.arg1)
-            if any(itable == table and stmt.arg1.lower() in [n.lower() for n in icols]
-                   for _, itable, icols, _ in self._indexes.values()):
+            if any(e[1] == table and stmt.arg1.lower() in [n.lower() for n in e[2]]
+                   for e in self._indexes.values()):
                 raise HollowError('cannot drop column "%s": used by an index' % stmt.arg1)
             if len(cols) == 1:
                 raise HollowError('cannot drop column "%s": no other columns' % stmt.arg1)
@@ -369,12 +605,12 @@ class Database:
         self._keys.pop(new_name, None)
         # the indexes follow the table and the column under their new names
         moved = []
-        for iname, itable, icols, iunique in self._indexes.values():
+        for iname, itable, icols, iunique, icolls in self._indexes.values():
             if itable != table:
                 continue
             if stmt.action == 'RENAME COLUMN':
                 icols = tuple(stmt.arg2 if n.lower() == stmt.arg1.lower() else n for n in icols)
-            moved.append((iname, icols, iunique))
+            moved.append((iname, icols, iunique, icolls))
         alter = getattr(self.storage, 'alter_table', None)
         if alter is not None:
             alter(table, new_name, cols, convert)
@@ -386,8 +622,8 @@ class Database:
             self.storage.create_table(new_name, cols)
             for row in rows:
                 self.storage.insert(new_name, convert(row) if convert else row)
-            for iname, icols, iunique in moved:
-                self.storage.create_index(iname, new_name, list(icols), iunique)
+            for iname, icols, iunique, icolls in moved:
+                self.storage.create_index(iname, new_name, list(icols), iunique, list(icolls))
         self._load_indexes()
         return Result()
 
@@ -537,23 +773,27 @@ class Database:
         known = self._known_keys(table, cols, auto)
         high = known['high']
         new = []
+        auto_null = []     # which rows had their rowid auto-assigned (NULL), per row
         for values in incoming:
             row = list(defaults)
             for i, v in zip(targets, values):
                 row[i] = v
             row = [coerce(v, a) for v, a in zip(row, affs)]
+            is_auto = False
             if auto is not None:
                 if row[auto] is None:
                     row[auto] = high + 1
+                    is_auto = True
                 elif not isinstance(row[auto], int):
                     raise HollowError('datatype mismatch')
                 high = max(high, row[auto])
+            auto_null.append(is_auto)
             new.append(tuple(row))
 
         if getattr(stmt, 'upsert', None) is not None:
             return self._insert_upsert(stmt, table, cols, new)
         if conflict == 'IGNORE':
-            return self._insert_or_ignore(stmt, table, cols, new, known, high)
+            return self._insert_or_ignore(stmt, table, cols, new, known, high, auto, auto_null)
         if conflict == 'REPLACE':
             return self._insert_or_replace(stmt, table, cols, new, known, high, auto)
 
@@ -602,12 +842,17 @@ class Database:
         known['high'] = high
         return Result(rowcount=len(new))
 
-    def _insert_or_ignore(self, stmt, table, cols, new, known, high):
-        """INSERT OR IGNORE: skip any row that would violate a constraint."""
+    def _insert_or_ignore(self, stmt, table, cols, new, known, high, auto=None, auto_null=None):
+        """INSERT OR IGNORE: skip any row that would violate a constraint. A skipped row
+        consumes no rowid, so an auto-assigned id is only fixed when the row survives
+        (SQLite gives the next row max(rowid)+1, not a value burned by the skipped one)."""
         checks = self._table_checks(cols)
         cscope = self._scope(table, cols) if checks else None
         inserted = 0
-        for row in new:
+        cur_high = known['high']
+        for pos, row in enumerate(new):
+            if auto is not None and auto_null and auto_null[pos]:
+                row = tuple(cur_high + 1 if i == auto else v for i, v in enumerate(row))
             skip = False
             for i, c in enumerate(cols):
                 if c.not_null and row[i] is None:
@@ -636,6 +881,8 @@ class Database:
                 continue
             self.storage.insert(table, row)
             inserted += 1
+            if auto is not None and isinstance(row[auto], int):
+                cur_high = max(cur_high, row[auto])
             for i in known['keys']:
                 if row[i] is not None:
                     known['keys'][i].add(sort_key(fold(row[i], known['u_colls'][i])))
@@ -643,7 +890,7 @@ class Database:
                 k = self._index_key(row, positions, colls)
                 if k is not None:
                     there.add(k)
-        known['high'] = high
+        known['high'] = cur_high
         return Result(rowcount=inserted)
 
     def _insert_or_replace(self, stmt, table, cols, new, known, high, auto):
@@ -702,18 +949,27 @@ class Database:
         scope.db = self
         return scope
 
-    @staticmethod
-    def _upsert_hit(cols, content, row, target):
+    def _upsert_hit(self, table, cols, content, row, target):
         """Index into content of the first row that conflicts with row on the conflict target
-        (or, when target is None, on any PK/UNIQUE column), or None."""
+        (or, when target is None, on any PK/UNIQUE constraint), or None. A conflict target
+        names the columns of a UNIQUE column, PRIMARY KEY, or standalone UNIQUE INDEX; the
+        match folds through that constraint's collation, so ON CONFLICT(s) meets a NOCASE
+        index on s."""
+        # groups: (set of column names, positions, collations)
+        groups = []
+        for i, c in enumerate(cols):
+            if c.unique or c.primary_key:
+                groups.append(({c.name.lower()}, [i], [collation_of(c.type)]))
+        for _entry, positions, colls in self._unique_indexes(table.lower(), cols):
+            groups.append(({cols[p].name.lower() for p in positions}, positions, colls))
         tset = None if not target else {n.lower() for n in target}
-        unique = [i for i, c in enumerate(cols) if (c.unique or c.primary_key)
-                  and (tset is None or c.name.lower() in tset)]
         for idx, (_rid, existing) in enumerate(content):
-            for i in unique:
-                coll = collation_of(cols[i].type)
-                if row[i] is not None and existing[i] is not None \
-                        and sort_key(fold(row[i], coll)) == sort_key(fold(existing[i], coll)):
+            for names, positions, colls in groups:
+                if tset is not None and names != tset:
+                    continue
+                if all(row[p] is not None and existing[p] is not None
+                       and sort_key(fold(row[p], colls[j])) == sort_key(fold(existing[p], colls[j]))
+                       for j, p in enumerate(positions)):
                     return idx
         return None
 
@@ -726,7 +982,7 @@ class Database:
         content = list(self.storage.scan(table))        # [(rowid, row)], updated as we go
         ops, count = [], 0
         for row in new:
-            idx = self._upsert_hit(cols, content, row, up.target)
+            idx = self._upsert_hit(table, cols, content, row, up.target)
             if idx is None:                              # no conflict: a plain insert
                 ops.append(('insert', None, row))
                 content.append((None, row))

@@ -359,7 +359,7 @@ class AlterOnDiskTest(TempFile):
         db.execute("INSERT INTO items (id, title) VALUES (9, 'n9')")
         self.assertEqual(db.execute("SELECT neg, five FROM items WHERE id = 9").rows, [(-3, 5)])
         s = db.storage
-        self.assertEqual(s.indexes()["tn"], ("tn", "items", ["title"], False))
+        self.assertEqual(s.indexes()["tn"], ("tn", "items", ["title"], False, [None]))
         self.assertEqual(s.seek("tn", ("n3",)), [3])
         db.close()
 

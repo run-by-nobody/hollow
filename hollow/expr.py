@@ -1379,6 +1379,43 @@ def _nullif_collation(x, y, env):
     return None
 
 
+def _minmax_collation(args, env):
+    """The collation scalar min()/max() compares its arguments in: an explicit COLLATE
+    on any argument wins (leftmost first), else the collation of the first column argument,
+    else BINARY. Matches SQLite's rule for a function's collating sequence."""
+    for a in args:
+        c = explicit_collation(a)
+        if c is not None:
+            return None if c == "BINARY" else c
+    f = getattr(env, "collation", None)
+    for a in args:
+        side = a
+        while type(side).__name__ == "Cast":
+            side = side.expr
+        if type(side).__name__ == "Column" and f is not None:
+            try:
+                return f(side.table, side.name)
+            except Exception:
+                return None
+    return None
+
+
+def _eval_minmax(name, args, env):
+    """Scalar min(a, b, ...)/max(...): NULL anywhere makes the answer NULL; comparison
+    honours the arguments' collation. On a tie max keeps the earlier argument, min the
+    later one (SQLite semantics, verified on 3.46.1)."""
+    coll = _minmax_collation(args, env)
+    vals = [evaluate(a, env) for a in args]
+    if any(v is None for v in vals):
+        return None
+    best = vals[0]
+    for v in vals[1:]:
+        c = compare(fold(v, coll), fold(best, coll))
+        if (name == "max" and c > 0) or (name == "min" and c <= 0):
+            best = v
+    return best
+
+
 def _eval_func(expr, env):
     aggs = getattr(env, "aggregates", None)
     if aggs is not None and id(expr) in aggs:
@@ -1403,6 +1440,8 @@ def _eval_func(expr, env):
         coll = _nullif_collation(args[0], args[1], env)
         a0, b0 = evaluate(args[0], env), evaluate(args[1], env)
         return None if sql_compare(fold(a0, coll), fold(b0, coll)) == 0 else a0
+    if name in ("min", "max"):   # scalar form (2+ args); the aggregate is handled elsewhere
+        return _eval_minmax(name, args, env)
     return fn(*[evaluate(a, env) for a in args])
 
 

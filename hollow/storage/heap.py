@@ -448,13 +448,16 @@ class _Table:
 
 
 class _Index:
-    def __init__(self, name, catalog_id, root, table, columns, unique=False):
+    def __init__(self, name, catalog_id, root, table, columns, unique=False, collations=None):
         self.name = name
         self.unique = unique        # stored for the executor; storage never enforces it
         self.catalog_id = catalog_id
         self.root = root            # never moves, even when the tree grows
         self.table = table          # lower-case table name
         self.columns = columns      # column names as written in CREATE INDEX
+        # per column 'NOCASE'/'RTRIM'/None: the collation the index compares in.
+        # Absent from files written before 6 Dec, which therefore read as BINARY (None).
+        self.collations = list(collations) if collations is not None else [None] * len(columns)
         self.tree = None            # loaded on first use
 
 
@@ -487,7 +490,8 @@ class HeapStorage:
                 name, root, about, _, table = row
                 about = json.loads(about)
                 self._indexes[name.lower()] = _Index(name, catalog_id, root, table,
-                                                     about["columns"], about["unique"])
+                                                     about["columns"], about["unique"],
+                                                     about.get("collations"))
                 continue
             if len(row) == 5 and row[3] == TABLE_ROW:
                 name, first_page, columns, _, map_root = row
@@ -562,7 +566,8 @@ class HeapStorage:
                           for c in ix.columns]
             ix.table = new_key
             self._catalog.update(ix.catalog_id, encode_row(
-                (ix.name, ix.root, json.dumps({"columns": ix.columns, "unique": ix.unique}),
+                (ix.name, ix.root, json.dumps(
+                    {"columns": ix.columns, "unique": ix.unique, "collations": ix.collations}),
                  INDEX_ROW, new_key)))
         del self._tables[name.lower()]
         entry.name, entry.columns = new_name, columns
@@ -579,9 +584,10 @@ class HeapStorage:
     # up to date on insert, update and delete and lists it in the catalogue;
     # what an index means in SQL (UNIQUE, affinity, which one to use) is the
     # executor's business. Same surface in memory.MemoryStorage.
-    def create_index(self, name, table, columns, unique=False):
+    def create_index(self, name, table, columns, unique=False, collations=None):
         """A new index on table(columns), filled from the rows already there.
-        unique is only remembered (indexes() gives it back): the executor enforces it."""
+        unique and collations are only remembered (indexes() gives them back):
+        the executor enforces uniqueness and compares in the index's collation."""
         self._open()
         key = name.lower()
         if key in self._indexes:
@@ -590,15 +596,17 @@ class HeapStorage:
             raise StorageError("there is already a table named %s" % name)
         heap = self._heap(table)
         columns = list(columns)
+        colls = list(collations) if collations is not None else [None] * len(columns)
         positions = self._positions(table, columns)
         tree = BTree.create(self.pager)
         for rowid, payload in heap.scan():
             tree.insert(self._key(decode_row(payload), positions), rowid)
         catalog_id = self._catalog.next_rowid
         self._catalog.insert(catalog_id, encode_row(
-            (name, tree.root, json.dumps({"columns": columns, "unique": bool(unique)}),
+            (name, tree.root, json.dumps(
+                {"columns": columns, "unique": bool(unique), "collations": colls}),
              INDEX_ROW, table.lower())))
-        ix = _Index(name, catalog_id, tree.root, table.lower(), columns, bool(unique))
+        ix = _Index(name, catalog_id, tree.root, table.lower(), columns, bool(unique), colls)
         ix.tree = tree
         self._indexes[key] = ix
 
@@ -609,8 +617,9 @@ class HeapStorage:
         self._catalog.delete(ix.catalog_id)
 
     def indexes(self):
-        """lower-case index name -> (name as written, lower-case table, column names, unique)."""
-        return {key: (ix.name, ix.table, list(ix.columns), ix.unique)
+        """lower-case index name -> (name as written, lower-case table, column names,
+        unique, collations)."""
+        return {key: (ix.name, ix.table, list(ix.columns), ix.unique, list(ix.collations))
                 for key, ix in self._indexes.items()}
 
     def seek(self, index, key):

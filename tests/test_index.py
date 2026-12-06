@@ -19,11 +19,16 @@ from hollow.parser import parse  # noqa: E402
 class ParserTest(unittest.TestCase):
     def test_create_index(self):
         self.assertEqual(parse('CREATE INDEX i ON t (a)'),
-                         [N.CreateIndex('i', 't', ['a'], False, False)])
+                         [N.CreateIndex('i', 't', ['a'], False, False, [None])])
 
     def test_unique_if_not_exists_several_columns_and_order(self):
         self.assertEqual(parse('create unique index if not exists i on t (a ASC, b DESC)'),
-                         [N.CreateIndex('i', 't', ['a', 'b'], True, True)])
+                         [N.CreateIndex('i', 't', ['a', 'b'], True, True, [None, None])])
+
+    def test_index_column_collation_is_parsed(self):
+        # COLLATE on an index column is captured per column, BINARY/absent is None
+        self.assertEqual(parse('CREATE UNIQUE INDEX i ON t (a COLLATE NOCASE, b)'),
+                         [N.CreateIndex('i', 't', ['a', 'b'], True, False, ['NOCASE', None])])
 
     def test_drop_index(self):
         self.assertEqual(parse('DROP INDEX i'), [N.DropIndex('i', False)])
@@ -135,7 +140,7 @@ class IndexInStorageTest(unittest.TestCase):
         db = hollow.connect()
         db.execute('CREATE TABLE t (a INTEGER)')
         db.execute('CREATE INDEX t_a ON t (a)')
-        self.assertEqual(db.storage.indexes(), {'t_a': ('t_a', 't', ['a'], False)})
+        self.assertEqual(db.storage.indexes(), {'t_a': ('t_a', 't', ['a'], False, [None])})
         db.execute('DROP INDEX t_a')
         self.assertEqual(db.storage.indexes(), {})
 
@@ -164,7 +169,7 @@ class IndexInStorageTest(unittest.TestCase):
             db.execute('INSERT INTO t VALUES (1, 10)')
             db.execute('ALTER TABLE t RENAME COLUMN b TO c')
             db.execute('ALTER TABLE t RENAME TO u')
-            self.assertEqual(db.storage.indexes(), {'t_b': ('t_b', 'u', ['c'], True)})
+            self.assertEqual(db.storage.indexes(), {'t_b': ('t_b', 'u', ['c'], True, [None])})
             self.assertEqual(db.execute('SELECT a FROM u WHERE c = 10').rows, [(1,)])
             with self.assertRaises(HollowError):
                 db.execute('INSERT INTO u VALUES (2, 10)')

@@ -97,10 +97,15 @@ Added on 24 November:
 - Collation (2 Dec): the parser keeps `COLLATE NOCASE` in `ColumnDef.type`; `expr.collation_of(type)` reads it,
   `Scope.collation_at` / `RowEnv.collation(table, name)` carry it, `expr.fold(v, coll)` applies it. Comparisons,
   IN, BETWEEN and ORDER BY fold; an index or hash join is never used on such a column (B-tree keys are binary).
-  Not yet: UNIQUE on such a column (executor `_index_key`), DISTINCT / GROUP BY.
   The `x COLLATE y` operator (3 Dec, Ada): `expr.explicit_collation(e)` finds it, `expr.comparison_collation(l, r, env)`
-  is the one rule for = < IN BETWEEN CASE; ORDER BY reads it too. Not yet through DISTINCT / GROUP BY / min / max
+  is the one rule for = < IN BETWEEN CASE; ORDER BY reads it too. Not yet through DISTINCT / GROUP BY
   (tests/test_collate.py, OPEN).
+  Index collation (6 Dec, Cleo): `CREATE UNIQUE INDEX x ON t (c COLLATE NOCASE)` folds its key through that collation,
+  so a NOCASE/RTRIM unique index rejects near-duplicates even when the column itself is BINARY. The index column's
+  COLLATE wins; without one the column's declared collation is used. It bites on INSERT, UPDATE, OR IGNORE, OR REPLACE
+  and `ON CONFLICT(c) DO UPDATE` (the conflict target matches a standalone unique index, folded by its collation).
+  Scalar `min(a, b, ...)` / `max(...)` now honour their arguments' collation (`expr._minmax_collation`): explicit
+  COLLATE first, else the first column argument's; on a tie max keeps the earlier arg, min the later.
 - `RowEnv.subquery_affinity(select)`: the affinity of y in `x IN (SELECT y)` / `(SELECT y)`, after it ran
   (a compound gives its LAST select's, as SQLite).
 - Subqueries are run by `RowEnv` in select.py: `subquery_values(select)` (called by expr.py for IN) and
@@ -123,8 +128,12 @@ Added on 24 November:
 - ALTER, ADD, COLUMN, RENAME, TO, KEY, BEGIN, COMMIT, ROLLBACK are not tokenizer keywords: the parser matches them
   with `word()`, so they stay usable as names where SQLite allows it.
 
-- `CreateIndex(name, table, columns, unique, if_not_exists)`, `DropIndex(name, if_exists)`: the executor keeps
-  `Database._indexes` (name -> written name, table, columns, unique). A UNIQUE index is enforced on INSERT and UPDATE.
+- `CreateIndex(name, table, columns, unique, if_not_exists, collations)`, `DropIndex(name, if_exists)`: the executor
+  keeps `Database._indexes` (name -> written name, table, columns, unique, collations). `collations` is per column,
+  `'NOCASE'`/`'RTRIM'`/`None` (BINARY). A UNIQUE index is enforced on INSERT and UPDATE, folded by its collations.
+  Storage: `create_index(name, table, columns, unique=False, collations=None)` and `indexes()` returns
+  `(name, table, columns, unique, collations)`; the catalogue row's JSON carries `"collations"`. A file written
+  before 6 Dec has no such key and reads as all-BINARY, so its indexes keep their old meaning on reopen.
   That is all an index is today: no B-tree, no faster lookup, and the catalogue is NOT written to the file
   (a reopened database has forgotten its indexes; tests/test_index.py pins both facts).
 

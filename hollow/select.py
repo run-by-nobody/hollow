@@ -511,7 +511,8 @@ def _from_rows(db, node, scope, where=None):
                         seen.add(n.lower())
                         using.append(n)
             on = _resolve_using(scope, before, using) if using else None
-        elif type(node.right).__name__ == "TableRef" and on is not None and join_kind in ("INNER", "LEFT"):
+        elif (type(node.right).__name__ == "TableRef" and on is not None and join_kind in ("INNER", "LEFT")
+              and _cte_lookup(db, node.right.name) is None):
             cols = _schema(db, node.right.name)
             src = scope.add(node.right.name, node.right.alias or node.right.name, cols)
             plan = _join_plan(db, src, scope, before, on)

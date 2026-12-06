@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-40 misses on 2026-12-06. Written by the harness.
+50 misses on 2026-12-06. Written by the harness.
 
 ## 04_arithmetic.sql:117 (Hollow error)
 
@@ -183,6 +183,76 @@
 
 - SQLite: `OperationalError: unrecognized token: "1._5"`
 - Hollow: `[(1.0,)]`
+
+## 04_arithmetic.sql:183 (Hollow error)
+
+    SELECT printf('%d', 3.9), printf('%.2f', 3), printf('%5.2f', 3.14159)
+
+- SQLite: `[('3', '3.00', ' 3.14')]`
+- Hollow: `HollowError: no such function: printf`
+
+## 04_arithmetic.sql:184 (Hollow error)
+
+    SELECT printf('%s and %s', 'a', 'b'), printf('%s', 42)
+
+- SQLite: `[('a and b', '42')]`
+- Hollow: `HollowError: no such function: printf`
+
+## 04_arithmetic.sql:185 (Hollow error)
+
+    SELECT printf('%x', 255), printf('%o', 8), printf('%+d', 5), printf('%05d', 42)
+
+- SQLite: `[('ff', '10', '+5', '00042')]`
+- Hollow: `HollowError: no such function: printf`
+
+## 04_arithmetic.sql:186 (Hollow error)
+
+    SELECT printf('%c', 65)
+
+- SQLite: `[('6',)]`
+- Hollow: `HollowError: no such function: printf`
+
+## 04_arithmetic.sql:187 (Hollow error)
+
+    SELECT printf('%d%%', 50), printf('%,d', 1000000)
+
+- SQLite: `[('50%', '1,000,000')]`
+- Hollow: `HollowError: no such function: printf`
+
+## 04_arithmetic.sql:188 (Hollow error)
+
+    SELECT printf('%q', 'a''b'), printf('%Q', 'a''b')
+
+- SQLite: `[("a''b", "'a''b'")]`
+- Hollow: `HollowError: no such function: printf`
+
+## 04_arithmetic.sql:189 (Hollow error)
+
+    SELECT printf('%d', NULL), printf('%s', NULL)
+
+- SQLite: `[('0', '')]`
+- Hollow: `HollowError: no such function: printf`
+
+## 04_arithmetic.sql:190 (Hollow error)
+
+    SELECT printf(NULL)
+
+- SQLite: `[(None,)]`
+- Hollow: `HollowError: no such function: printf`
+
+## 04_arithmetic.sql:191 (Hollow error)
+
+    SELECT printf('%d %d', 1)
+
+- SQLite: `[('1 0',)]`
+- Hollow: `HollowError: no such function: printf`
+
+## 04_arithmetic.sql:192 (Hollow error)
+
+    SELECT format('%d', 42), typeof(printf('%d', 5))
+
+- SQLite: `[('42', 'text')]`
+- Hollow: `HollowError: no such function: format`
 
 ## 15_constraints_defaults.sql:20 (Hollow error)
 

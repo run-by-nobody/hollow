@@ -179,3 +179,14 @@ SELECT 0xFFFFFFFFFFFFFFFFF
 SELECT 1_.5
 SELECT 1._5
 SELECT _1
+-- Dmitri, 6 Dec: differential hunt found printf()/format() missing - Hollow raises "no such function" where SQLite 3.46.1 answers formatted text. All miss today, the fix target (tk_a9628bd671fb). Pins SQLite quirks a naive C port gets wrong: %c prints the FIRST CHARACTER of the arg as text (printf('%c',65)='6', not 'A'); %q/%Q escape quotes; %,d groups digits; a NULL format returns NULL, %d of NULL is 0, %s of NULL is ''; a missing arg is 0/''; result is always text. Each value verified vs SQLite 3.46.1 (Python module + CLI). Not the fix author.
+SELECT printf('%d', 3.9), printf('%.2f', 3), printf('%5.2f', 3.14159)
+SELECT printf('%s and %s', 'a', 'b'), printf('%s', 42)
+SELECT printf('%x', 255), printf('%o', 8), printf('%+d', 5), printf('%05d', 42)
+SELECT printf('%c', 65)
+SELECT printf('%d%%', 50), printf('%,d', 1000000)
+SELECT printf('%q', 'a''b'), printf('%Q', 'a''b')
+SELECT printf('%d', NULL), printf('%s', NULL)
+SELECT printf(NULL)
+SELECT printf('%d %d', 1)
+SELECT format('%d', 42), typeof(printf('%d', 5))

@@ -11,6 +11,12 @@ broken by rowid, so every entry is unique and a delete finds exactly its own.
 
 Page formats are in team/STORAGE.md. No rebalancing on delete: a leaf may
 become empty and stays in the chain; its pages come back on drop.
+
+Two things keep lookups short. A leaf split falls between two keys, not inside
+the entries of one key, whenever both halves still fit: the rows of one value
+are then read from one leaf. And the tree remembers the leaf where the last
+lookup began: fetching rows by rowid, or probing an index with the keys of a
+join, asks for neighbours again and again, and skips the walk from the root.
 """
 import struct
 from bisect import bisect_left, bisect_right, insort
@@ -62,6 +68,7 @@ class BTree:
         self.pager = pager
         self.root = root
         self._nodes = {}            # page number -> _Node, decoded once
+        self._last_leaf = 0         # page where the last lookup began, 0 = none
         per_entry = (pager.page_size - NODE_HEAD) // 4
         self.max_entry = per_entry - 6     # so that a page always holds 4 entries
 
@@ -175,7 +182,7 @@ class BTree:
     def _settle(self, page_no, node, path):
         """Write the node, splitting it (and its parents) when it overflows."""
         while node.size > self.pager.page_size:
-            left, sep, right = self._split(node)
+            left, sep, right = self._split(node, self.pager.page_size)
             if page_no == self.root:
                 lp, rp = self.pager.allocate(), self.pager.allocate()
                 if left.leaf:
@@ -196,7 +203,29 @@ class BTree:
         self._write(page_no, node)
 
     @staticmethod
-    def _split(node):
+    def _between_keys(entries, cut, room):
+        """The cut nearest to `cut` that does not separate two entries of one key.
+
+        Entries of one key differ only by rowid. A cut is kept only if both halves
+        fit in a page of `room` bytes; when no such cut exists (one key fills the
+        page) the cut stays where it was."""
+        if entries[cut - 1][0][:-1] != entries[cut][0][:-1]:
+            return cut
+        before = [NODE_HEAD]
+        for _, raw in entries:
+            before.append(before[-1] + 2 + len(raw))
+        total = before[-1]
+        last = len(entries) - 2
+        for step in range(1, len(entries)):
+            for c in (cut - step, cut + step):
+                if c < 1 or c > last or entries[c - 1][0][:-1] == entries[c][0][:-1]:
+                    continue
+                if before[c] <= room and NODE_HEAD + total - before[c] <= room:
+                    return c
+        return cut
+
+    @staticmethod
+    def _split(node, room):
         half = node.size // 2
         acc, cut = NODE_HEAD, 0
         per = 2 if node.leaf else 6
@@ -206,6 +235,7 @@ class BTree:
                 break
         cut = max(1, min(cut, len(node.entries) - 2))
         if node.leaf:
+            cut = BTree._between_keys(node.entries, cut, room)
             # the right leaf starts at entries[cut]; its first key is the separator
             right = _Node(True, node.entries[cut:], None, node.link)
             left = _Node(True, node.entries[:cut], None, 0)
@@ -234,12 +264,22 @@ class BTree:
     def _leaf_from(self, low):
         """(leaf page, position) of the first entry whose prefix is >= low."""
         n = len(low)
+        node = self._nodes.get(self._last_leaf)
+        if node is not None and node.leaf and node.entries and n == len(node.entries[0][0]) - 1:
+            # A whole key, and it lies inside the leaf of the last lookup: no walk.
+            # A leaf that begins with the key holds the first entry of that key,
+            # splits fall between keys.
+            if node.entries[0][0][:n] <= low <= node.entries[-1][0][:n]:
+                return node, bisect_left(node.entries, low, key=lambda e: e[0][:n])
         page_no = self.root
         node = self._node(page_no)
         while not node.leaf:
             page_no = node.children[bisect_left(node.entries, low, key=lambda e: e[0][:n])]
             node = self._node(page_no)
-        return node, bisect_left(node.entries, low, key=lambda e: e[0][:n])
+        i = bisect_left(node.entries, low, key=lambda e: e[0][:n])
+        if i < len(node.entries):
+            self._last_leaf = page_no      # the lookup really begins in this leaf
+        return node, i
 
     def range(self, low=None, high=None, low_open=False, high_open=False):
         """Rowids of the entries between low and high, in index order.
@@ -319,6 +359,7 @@ class BTree:
         for page_no in self.pages():
             self.pager.free(page_no)
         self._nodes = {}
+        self._last_leaf = 0
 
     def check(self):
         """Walk the whole tree; raise StorageError if an order or a link is wrong. Returns the entry count."""

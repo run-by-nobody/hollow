@@ -168,6 +168,80 @@ QUERIES = [
 ]
 
 
+class SplitBetweenKeysTest(TempFile):
+    def _leaves(self, tree):
+        node = tree._node(tree.root)
+        while not node.leaf:
+            node = tree._node(node.children[0])
+        out = [node]
+        while node.link:
+            node = tree._node(node.link)
+            out.append(node)
+        return out
+
+    def test_the_rows_of_one_value_stay_on_one_leaf(self):
+        pager = Pager(self.path)
+        tree = BTree.create(pager)
+        for rowid in range(1, 6001):
+            tree.insert(["v%03d" % (rowid % 300)], rowid)      # 300 values, 20 rows each
+        self.assertEqual(tree.check(), 6000)
+        leaves = self._leaves(tree)
+        self.assertGreater(len(leaves), 10)
+        for left, right in zip(leaves, leaves[1:]):
+            if left.entries and right.entries:
+                self.assertNotEqual(left.entries[-1][0][:-1], right.entries[0][0][:-1])
+        pager.close()
+
+    def test_a_value_larger_than_a_page_is_still_cut(self):
+        pager = Pager(self.path)
+        tree = BTree.create(pager)
+        for rowid in range(1, 2001):
+            tree.insert(["same"], rowid)
+        self.assertEqual(tree.check(), 2000)
+        self.assertGreater(len(self._leaves(tree)), 3)
+        self.assertEqual(list(tree.seek(["same"])), list(range(1, 2001)))
+        pager.close()
+
+    def test_lookups_from_the_last_leaf_give_the_same_rowids(self):
+        pager = Pager(self.path)
+        tree = BTree.create(pager)
+        rng = random.Random(7)
+        want = {}
+        for rowid in range(1, 5001):
+            key = "k%04d" % rng.randrange(900)
+            tree.insert([key], rowid)
+            want.setdefault(key, []).append(rowid)
+        keys = sorted(want)
+        for key in keys + keys[::40] + rng.sample(keys, 200):   # in order, by jumps, at random
+            self.assertEqual(list(tree.seek([key])), want[key])
+        self.assertEqual(list(tree.seek(["k9999"])), [])
+        for n, key in enumerate(rng.sample(keys, 100)):         # deletes and inserts in between
+            tree.delete([key], want[key].pop())
+            tree.insert([key], 9000 + n)
+            want[key].append(9000 + n)
+            self.assertEqual(list(tree.seek([key])), want[key])
+        tree.check()
+        pager.close()
+
+    def test_fetching_rows_in_rowid_order_skips_the_walk(self):
+        pager = Pager(self.path)
+        tree = BTree.create(pager)
+        for rowid in range(1, 20001):
+            tree.insert([rowid], rowid * 3)
+        walks = [0]
+        inner = tree._node
+
+        def counted(page_no):
+            if page_no == tree.root:
+                walks[0] += 1
+            return inner(page_no)
+        tree._node = counted
+        for rowid in range(5000, 6000):
+            self.assertEqual(list(tree.seek([rowid])), [rowid * 3])
+        self.assertLess(walks[0], 40)           # about one walk per leaf, not one per row
+        pager.close()
+
+
 class SameAsMemoryTest(TempFile):
     def answers(self, s):
         return [s.range(ix, lo, hi, lo_open, hi_open) for ix, lo, hi, lo_open, hi_open in QUERIES]

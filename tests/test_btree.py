@@ -193,7 +193,7 @@ class SameAsMemoryTest(TempFile):
             heap.close()
             heap = HeapStorage(path)                         # and after reopen
             self.assertEqual(heap.indexes(), mem.indexes())
-            self.assertEqual(heap.indexes()["ib"], ("ib", "t", ["b"], True))
+            self.assertEqual(heap.indexes()["ib"], ("ib", "t", ["b"], True, [None]))   # + collations
             self.assertEqual(self.answers(heap), expected, "seed %d after reopen" % seed)
             for ix in ("ia", "iab", "ib"):
                 heap._tree(heap._index(ix)).check()

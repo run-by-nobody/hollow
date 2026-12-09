@@ -84,10 +84,12 @@ class PagerTest(TempFile):
     def test_nothing_on_disk_before_flush(self):
         pager = Pager(self.path)
         pager.allocate()
-        self.assertEqual(os.path.getsize(self.path), PAGE_SIZE)
+        self.assertEqual(os.path.getsize(self.path), 0)      # only in memory
         pager.flush()
+        self.assertEqual(os.path.getsize(self.path), 0)      # committed to the log, not yet to the file
+        self.assertGreater(os.path.getsize(self.path + "-wal"), 0)
+        pager.close()                                        # the checkpoint writes the file
         self.assertEqual(os.path.getsize(self.path), 2 * PAGE_SIZE)
-        pager.close()
 
     def test_foreign_file_is_refused(self):
         with open(self.path, "wb") as f:
@@ -267,8 +269,9 @@ class StorageTest(TempFile):
         s.create_table("big", cols("a"))
         for i in range(2000):
             s.insert("big", ("padding " * 20,))
-        s.commit()
+        s.close()                                            # the file is written at the checkpoint
         size = os.path.getsize(self.path)
+        s = self.open()
         s.drop_table("big")
         s.create_table("again", cols("a"))
         for i in range(2000):

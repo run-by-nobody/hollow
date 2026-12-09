@@ -140,13 +140,16 @@ class HeapTransactions(Contract, unittest.TestCase):
             self.assertEqual(f.read(), before)
 
     def test_nothing_reaches_the_file_before_commit(self):
+        wal = self.path + "-wal"
         size = os.path.getsize(self.path)
+        wal_size = os.path.getsize(wal) if os.path.exists(wal) else 0
         self.s.begin()
         for i in range(500):
             self.s.insert("t", (i, "x" * 100))
         self.assertEqual(os.path.getsize(self.path), size)
         self.s.commit()
-        self.assertGreater(os.path.getsize(self.path), size)
+        # a commit goes to the log; the file itself is written at the checkpoint
+        self.assertGreater(os.path.getsize(wal), wal_size)
 
     def test_rolled_back_rows_are_not_there_after_reopen(self):
         self.s.begin()

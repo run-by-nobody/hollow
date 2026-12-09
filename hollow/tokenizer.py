@@ -17,6 +17,79 @@ OPS2 = ('<=', '>=', '<>', '!=', '==', '||', '<<', '>>')
 OPS1 = '+-*/%=<>(),.;&|~'
 
 
+INT_MAX = 2 ** 63 - 1
+DEC = '0123456789'
+HEX = '0123456789abcdefABCDEF'
+
+
+def _digit_run(sql, j, n, digits):
+    """Scan digits; a single '_' is legal only between two digits."""
+    start = j
+    while j < n:
+        if sql[j] in digits:
+            j += 1
+        elif sql[j] == '_' and j > start and j + 1 < n and sql[j + 1] in digits:
+            j += 1
+        else:
+            break
+    return j
+
+
+def _is_operand(tok):
+    return tok.kind in ('INT', 'FLOAT', 'STRING', 'BLOB', 'IDENT') or \
+        (tok.kind == 'KEYWORD' and tok.value == 'NULL') or (tok.kind == 'OP' and tok.value == ')')
+
+
+def _number(sql, i, n, out):
+    """Scan one numeric literal starting at i, append its token, return the end index."""
+    if sql[i] == '0' and i + 1 < n and sql[i + 1] in 'xX':
+        j = _digit_run(sql, i + 2, n, HEX)
+        if j == i + 2:
+            raise HollowError('unrecognized token: "0x"')
+        value = int(sql[i + 2:j].replace('_', ''), 16)
+        if value >= 2 ** 64:
+            raise HollowError('hex literal too big')
+        if value >= 2 ** 63:
+            value -= 2 ** 64
+            if value == -2 ** 63 and _negated(out):
+                raise HollowError('hex literal too big')
+        kind, val = 'INT', value
+    else:
+        j, is_float = _digit_run(sql, i, n, DEC), False
+        if j < n and sql[j] == '.':
+            is_float = True
+            j = _digit_run(sql, j + 1, n, DEC)
+        if j < n and sql[j] in 'eE':
+            k = j + 1
+            if k < n and sql[k] in '+-':
+                k += 1
+            if k < n and sql[k] in DEC:
+                is_float = True
+                j = _digit_run(sql, k, n, DEC)
+        text = sql[i:j].replace('_', '')
+        if is_float:
+            kind, val = 'FLOAT', float(text)
+        elif int(text) <= INT_MAX:
+            kind, val = 'INT', int(text)
+        elif int(text) == 2 ** 63 and _negated(out):
+            # -9223372036854775808 is the one integer literal that stays INTEGER
+            out.pop()
+            kind, val = 'INT', -2 ** 63
+        else:
+            kind, val = 'FLOAT', float(text)
+    if j < n and (sql[j].isalnum() or sql[j] == '_'):
+        raise HollowError('unrecognized token: "%s"' % sql[i:j + 1])
+    out.append(Token(kind, val, i))
+    return j
+
+
+def _negated(out):
+    """True when the token just before a literal is a unary minus (not a binary one)."""
+    if not out or out[-1].kind != 'OP' or out[-1].value != '-':
+        return False
+    return len(out) < 2 or not _is_operand(out[-2])
+
+
 def tokenize(sql):
     """Return the tokens of sql, ending with an EOF token. Keywords are upper case."""
     out, i, n = [], 0, len(sql)
@@ -55,26 +128,7 @@ def tokenize(sql):
             out.append(Token('IDENT', sql[i + 1:j], i))
             i = j + 1
         elif c.isdigit() or (c == '.' and i + 1 < n and sql[i + 1].isdigit()):
-            j, is_float = i, False
-            while j < n and sql[j].isdigit():
-                j += 1
-            if j < n and sql[j] == '.':
-                is_float = True
-                j += 1
-                while j < n and sql[j].isdigit():
-                    j += 1
-            if j < n and sql[j] in 'eE':
-                k = j + 1
-                if k < n and sql[k] in '+-':
-                    k += 1
-                if k < n and sql[k].isdigit():
-                    is_float = True
-                    j = k
-                    while j < n and sql[j].isdigit():
-                        j += 1
-            text = sql[i:j]
-            out.append(Token('FLOAT', float(text), i) if is_float else Token('INT', int(text), i))
-            i = j
+            i = _number(sql, i, n, out)
         elif c.isalpha() or c == '_':
             j = i
             while j < n and (sql[j].isalnum() or sql[j] == '_'):

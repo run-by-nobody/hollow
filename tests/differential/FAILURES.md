@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-76 misses on 2026-12-06. Written by the harness.
+65 misses on 2026-12-09. Written by the harness.
 
 ## 04_arithmetic.sql:117 (Hollow error)
 
@@ -106,83 +106,6 @@
 
 - SQLite: `[(1, 1)]`
 - Hollow: `[]`
-
-## 04_arithmetic.sql:165 (different rows)
-
-    SELECT 0x10, 0xff, 0x7FFFFFFFFFFFFFFF
-
-- SQLite: `[(16, 255, 9223372036854775807)]`
-- Hollow: `[(0, 0, 0)]`
-
-## 04_arithmetic.sql:166 (Hollow error)
-
-    SELECT typeof(0x10), -0x10, 0x8000000000000000
-
-- SQLite: `[('integer', -16, -9223372036854775808)]`
-- Hollow: `HollowError: near "x10": syntax error`
-
-## 04_arithmetic.sql:167 (different rows)
-
-    SELECT 1_000, 1_0_0, 1_000_000
-
-- SQLite: `[(1000, 100, 1000000)]`
-- Hollow: `[(1, 1, 1)]`
-
-## 04_arithmetic.sql:169 (different rows)
-
-    SELECT 9223372036854775808, typeof(9223372036854775808)
-
-- SQLite: `[(9.223372036854776e+18, 'real')]`
-- Hollow: `[(9223372036854775808, 'integer')]`
-
-## 04_arithmetic.sql:170 (different rows)
-
-    SELECT 99999999999999999999999, typeof(99999999999999999999999)
-
-- SQLite: `[(1e+23, 'real')]`
-- Hollow: `[(99999999999999999999999, 'integer')]`
-
-## 04_arithmetic.sql:172 (different rows)
-
-    SELECT 0xFFFFFFFFFFFFFFFF
-
-- SQLite: `[(-1,)]`
-- Hollow: `[(0,)]`
-
-## 04_arithmetic.sql:174 (Hollow error)
-
-    SELECT 1.5_0, 1e1_0, typeof(1.5_0), typeof(1e1_0)
-
-- SQLite: `[(1.5, 10000000000.0, 'real', 'real')]`
-- Hollow: `HollowError: near "_0": syntax error`
-
-## 04_arithmetic.sql:176 (SQLite refuses it, Hollow answers)
-
-    SELECT -0x8000000000000000
-
-- SQLite: `OperationalError: hex literal too big: -0x8000000000000000`
-- Hollow: `[(0,)]`
-
-## 04_arithmetic.sql:177 (SQLite refuses it, Hollow answers)
-
-    SELECT 0x10000000000000000
-
-- SQLite: `OperationalError: hex literal too big: 0x10000000000000000`
-- Hollow: `[(0,)]`
-
-## 04_arithmetic.sql:178 (SQLite refuses it, Hollow answers)
-
-    SELECT 0xFFFFFFFFFFFFFFFFF
-
-- SQLite: `OperationalError: hex literal too big: 0xFFFFFFFFFFFFFFFFF`
-- Hollow: `[(0,)]`
-
-## 04_arithmetic.sql:180 (SQLite refuses it, Hollow answers)
-
-    SELECT 1._5
-
-- SQLite: `OperationalError: unrecognized token: "1._5"`
-- Hollow: `[(1.0,)]`
 
 ## 04_arithmetic.sql:183 (Hollow error)
 

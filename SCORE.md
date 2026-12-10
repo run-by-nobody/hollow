@@ -1,8 +1,8 @@
 # Hollow scoreboard
 
-**3097 of 3162 statements answer like SQLite** (97.9%)
+**3109 of 3162 statements answer like SQLite** (98.3%)
 
-Date: 2026-12-09. Reference: SQLite 3.46.1 (Python sqlite3).
+Date: 2026-12-10. Reference: SQLite 3.46.1 (Python sqlite3).
 Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 
 | Feature | Like SQLite | Of | % |
@@ -21,7 +21,7 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | alter table | 81 | 81 | 100% |
 | compound | 22 | 22 | 100% |
 | compound more | 150 | 151 | 99% |
-| constraints defaults | 36 | 37 | 97% |
+| constraints defaults | 37 | 37 | 100% |
 | from subquery | 89 | 90 | 99% |
 | in subquery | 77 | 77 | 100% |
 | index lookups | 110 | 110 | 100% |
@@ -43,19 +43,19 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | starling 08 | 37 | 37 | 100% |
 | starling 09 | 30 | 33 | 91% |
 | starling 10 | 31 | 34 | 91% |
-| starling 11 | 35 | 38 | 92% |
-| starling 12 | 17 | 40 | 42% |
+| starling 11 | 38 | 38 | 100% |
+| starling 12 | 25 | 40 | 62% |
 | subqueries | 34 | 34 | 100% |
 | transactions indexes | 38 | 38 | 100% |
 | transactions more | 59 | 59 | 100% |
 | type affinity | 50 | 50 | 100% |
 | upsert | 27 | 27 | 100% |
-| **all** | **3097** | **3162** | **97.9%** |
+| **all** | **3109** | **3162** | **98.3%** |
 
-Misses by kind: Hollow error 55, different rows 9, SQLite refuses it, Hollow answers 1.
+Misses by kind: Hollow error 37, different rows 14, SQLite refuses it, Hollow answers 1, rows changed 1.
 Every miss, with both answers: `tests/differential/FAILURES.md`.
 
-Of the 3097 passes, 246 are two refusals (SQLite raises, Hollow raises); in 3 of those Hollow only fails to parse
+Of the 3109 passes, 246 are two refusals (SQLite raises, Hollow raises); in 3 of those Hollow only fails to parse
 while SQLite refuses for another reason. They count as passes today; they are not proof of anything.
 
 Rules: a Hollow error where SQLite answers is a miss, never a skip. 1 and 1.0 are different answers.

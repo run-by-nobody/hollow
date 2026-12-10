@@ -7,7 +7,7 @@ from . import nodes as N
 from .errors import HollowError
 from .expr import collation_of, evaluate, fold, is_aggregate, sort_key, to_num, to_text, truthy
 from .parser import Parser, parse
-from .select import EMPTY, Result, RowEnv, Scope, run_select
+from .select import EMPTY, Result, RowEnv, Scope, _int_pk, _with_rowid, run_select
 
 
 def _constant_default(node):
@@ -738,7 +738,10 @@ class Database:
     def _scope(self, table, cols):
         """The scope of UPDATE and DELETE: column affinities (so WHERE id = '3' finds 3)
         and the database, so that WHERE may hold a subquery."""
-        scope = Scope([(table, c.name) for c in cols], [affinity(c.type) for c in cols])
+        # the hidden rowid comes last, so WHERE rowid = 2 works as in SELECT
+        scope = Scope([(table, c.name) for c in cols] + [(table, "rowid")],
+                      [affinity(c.type) for c in cols] + ["INTEGER"])
+        scope.hidden.add(len(cols))
         scope.db = self
         return scope
 
@@ -1020,8 +1023,9 @@ class Database:
         sets = [(self._position(stmt.table, cols, name), e) for name, e in stmt.sets]
         affs = [affinity(c.type) for c in cols]
         final, changed = [], []
+        width, pk = len(cols) + 1, _int_pk(cols)
         for rowid, row in self.storage.scan(table):
-            env = RowEnv(scope, row)
+            env = RowEnv(scope, _with_rowid(row, rowid, width, pk))
             if stmt.where is None or truthy(evaluate(stmt.where, env)):
                 new = list(row)
                 for i, e in sets:
@@ -1041,8 +1045,9 @@ class Database:
         cols = self.schema(stmt.table)
         scope = self._scope(table, cols)
         doomed, survivors = [], []
+        width, pk = len(cols) + 1, _int_pk(cols)
         for rowid, row in self.storage.scan(table):
-            if stmt.where is None or truthy(evaluate(stmt.where, RowEnv(scope, row))):
+            if stmt.where is None or truthy(evaluate(stmt.where, RowEnv(scope, _with_rowid(row, rowid, width, pk)))):
                 doomed.append(rowid)
             else:
                 survivors.append(row)

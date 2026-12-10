@@ -80,6 +80,9 @@ class Scope:
         self._by_qual = {}      # (alias, column) -> index
         self.affinity_at = []   # index -> affinity
         self.collation_at = []  # index -> 'NOCASE' / 'RTRIM' / None (BINARY)
+        # the hidden rowid of each base table: a wide-row position that SELECT * does not
+        # show and that a real column of the same name always beats (SQLite's rowid)
+        self.hidden = set()
         # a JOIN ... USING (col) column: name -> [index, ...] in FROM order. Referenced
         # unqualified it is the coalesce of those, and it is not an ambiguous name.
         self.coalesce = {}
@@ -91,9 +94,10 @@ class Scope:
         self.subcache = {}
         self.subaff = {}        # id(select) -> affinity of its first result column
 
-    def add(self, table, alias, columns, affinities=None):
+    def add(self, table, alias, columns, affinities=None, rowid=False):
         """Add a table (columns: ColumnDefs) or, with affinities given, a subquery in
-        FROM (columns: its result column names)."""
+        FROM (columns: its result column names). rowid=True (a base table) adds the
+        hidden rowid column after the declared ones."""
         if affinities is not None:
             names, affs = list(columns), list(affinities)
             colls = [None] * len(names)
@@ -101,6 +105,10 @@ class Scope:
             names = [c.name for c in columns]
             affs = [affinity_of(getattr(c, "type", None)) for c in columns]
             colls = [collation_of(getattr(c, "type", None)) for c in columns]
+        if rowid:
+            names.append("rowid")
+            affs.append("INTEGER")
+            colls.append(None)
         if any(s.alias == alias.lower() for s in self.sources):
             raise HollowError("ambiguous table name: %s" % alias)
         src = _Source(table, alias, names, affs, self.width)
@@ -108,8 +116,14 @@ class Scope:
         self._aliases.add(src.alias)
         for i, name in enumerate(names):
             idx = self.width + i
+            if rowid and i == len(names) - 1:
+                self.hidden.add(idx)
             self._by_name.setdefault(name.lower(), []).append(idx)
-            self._by_qual[(src.alias, name.lower())] = idx
+            # a real column keeps its qualified name; the hidden rowid only fills a gap
+            if idx in self.hidden:
+                self._by_qual.setdefault((src.alias, name.lower()), idx)
+            else:
+                self._by_qual[(src.alias, name.lower())] = idx
         self.affinity_at.extend(affs)
         self.collation_at.extend(colls)
         self.width += len(names)
@@ -118,6 +132,8 @@ class Scope:
     def index(self, table, name):
         """Position of a column, or None when the name is unknown here."""
         key = name.lower()
+        if key in ("oid", "_rowid_") and key not in self._by_name:
+            key = "rowid"
         if table is not None:
             t = table.lower()
             idx = self._by_qual.get((t, key))
@@ -127,6 +143,9 @@ class Scope:
         hits = self._by_name.get(key)
         if not hits:
             return None
+        visible = [h for h in hits if h not in self.hidden]
+        if visible:
+            hits = visible
         if len(hits) > 1:
             if key in self.coalesce:
                 return self.coalesce[key][0]   # a USING column: first index carries its affinity/name
@@ -257,8 +276,24 @@ def _schema(db, table):
     return cols
 
 
-def _scan(db, table):
-    return [row for _rowid, row in db.storage.scan(table.lower())]
+def _int_pk(cols):
+    """Position of the INTEGER PRIMARY KEY column: SQLite makes it the rowid itself."""
+    return next((i for i, c in enumerate(cols) if c.primary_key and c.type == "INTEGER"), None)
+
+
+def _with_rowid(row, rowid, width, pk):
+    """A stored row padded to its declared columns, then its rowid: width = columns + 1.
+    With an INTEGER PRIMARY KEY, that column's value is the rowid, as in SQLite."""
+    r = tuple(row)
+    if len(r) < width - 1:
+        r = r + (None,) * (width - 1 - len(r))
+    if pk is not None and r[pk] is not None:
+        rowid = r[pk]
+    return r + (rowid,)
+
+
+def _scan(db, table, width, pk=None):
+    return [_with_rowid(row, rowid, width, pk) for rowid, row in db.storage.scan(table.lower())]
 
 
 def _cte_lookup(db, name):
@@ -387,12 +422,8 @@ def _rowids(db, index, op, value):
     return sorted(set(found))          # rowid order, as a full scan gives them
 
 
-def _read(db, table, rowids, width):
-    out = []
-    for rowid in rowids:
-        r = tuple(db.storage.read(table.lower(), rowid))
-        out.append(r if len(r) == width else r + (None,) * (width - len(r)))
-    return out
+def _read(db, table, rowids, width, pk=None):
+    return [_with_rowid(db.storage.read(table.lower(), rowid), rowid, width, pk) for rowid in rowids]
 
 
 def _join_plan(db, src, scope, before, on):
@@ -463,13 +494,13 @@ def _from_rows(db, node, scope, where=None):
             scope.add(None, node.alias or node.name, names, affs)
             return [tuple(r) for r in cte_rows]
         cols = _schema(db, node.name)
-        src = scope.add(node.name, node.alias or node.name, cols)
-        width = len(cols)
+        src = scope.add(node.name, node.alias or node.name, cols, rowid=True)
+        width = len(src.names)                      # declared columns + the hidden rowid
+        pk = _int_pk(cols)
         plan = _where_plan(db, src, scope, where) if where is not None else None
         if plan is not None:
-            return _read(db, node.name, _rowids(db, *plan), width)
-        return [tuple(r) if len(r) == width else tuple(r) + (None,) * (width - len(r))
-                for r in _scan(db, node.name)]
+            return _read(db, node.name, _rowids(db, *plan), width, pk)
+        return _scan(db, node.name, width, pk)
     if kind == "Derived":
         # FROM (SELECT ...) alias: run it once, its result is the table. It sees the row
         # around the whole query (scope.outer) but never its neighbours in FROM, as in SQLite.
@@ -503,8 +534,10 @@ def _from_rows(db, node, scope, where=None):
             using = node.using
             if using == "NATURAL":
                 # the columns common to both sides, in left-to-right order; no match = cross join
-                left_names = [n for s in scope.sources if s.offset < before for n in s.names]
-                right_lower = {n.lower() for s in scope.sources if s.offset >= before for n in s.names}
+                left_names = [n for s in scope.sources if s.offset < before
+                              for i, n in enumerate(s.names) if s.offset + i not in scope.hidden]
+                right_lower = {n.lower() for s in scope.sources if s.offset >= before
+                               for i, n in enumerate(s.names) if s.offset + i not in scope.hidden}
                 seen, using = set(), []
                 for n in left_names:
                     if n.lower() in right_lower and n.lower() not in seen:
@@ -514,14 +547,14 @@ def _from_rows(db, node, scope, where=None):
         elif (type(node.right).__name__ == "TableRef" and on is not None and join_kind in ("INNER", "LEFT")
               and _cte_lookup(db, node.right.name) is None):
             cols = _schema(db, node.right.name)
-            src = scope.add(node.right.name, node.right.alias or node.right.name, cols)
+            src = scope.add(node.right.name, node.right.alias or node.right.name, cols, rowid=True)
+            width = len(src.names)
+            pk = _int_pk(cols)
             plan = _join_plan(db, src, scope, before, on)
             if plan is not None:
-                return _index_join(db, node.right.name, len(cols), left, plan, on, scope,
-                                   join_kind)
-            width = len(cols)
-            right = [tuple(r) if len(r) == width else tuple(r) + (None,) * (width - len(r))
-                     for r in _scan(db, node.right.name)]
+                return _index_join(db, node.right.name, width, left, plan, on, scope,
+                                   join_kind, pk)
+            right = _scan(db, node.right.name, width, pk)
         else:
             right = _from_rows(db, node.right, scope)
         right_width = scope.width - before
@@ -656,7 +689,7 @@ def _hash_join(left, right, before, plan, on, env, join_kind, nulls):
     return out
 
 
-def _index_join(db, table, width, left, plan, on, scope, join_kind):
+def _index_join(db, table, width, left, plan, on, scope, join_kind, pk=None):
     """Nested loop where the inner side is read through an index: for each left row,
     only the right rows whose key equals the left value. ON is still evaluated."""
     index, left_at, convert = plan
@@ -669,7 +702,7 @@ def _index_join(db, table, width, left, plan, on, scope, join_kind):
         for rowid in _rowids(db, index, "=", convert(l[left_at])):
             r = rows.get(rowid)
             if r is None:
-                r = rows[rowid] = _read(db, table, [rowid], width)[0]
+                r = rows[rowid] = _read(db, table, [rowid], width, pk)[0]
             env.row = l + r
             if truthy(evaluate(on, env)):
                 out.append(env.row)
@@ -1335,6 +1368,8 @@ def run_select(db, stmt, outer=None):
                     hit = True
                     for i, name in enumerate(src.names):
                         widx = src.offset + i
+                        if widx in scope.hidden:
+                            continue
                         if want is None and widx in using_dup:
                             continue
                         if want is None and widx in using_first:

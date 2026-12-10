@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-65 misses on 2026-12-09. Written by the harness.
+53 misses on 2026-12-10. Written by the harness.
 
 ## 04_arithmetic.sql:117 (Hollow error)
 
@@ -177,13 +177,6 @@
 - SQLite: `[('42', 'text')]`
 - Hollow: `HollowError: no such function: format`
 
-## 15_constraints_defaults.sql:20 (Hollow error)
-
-    SELECT rowid, code FROM c ORDER BY rowid
-
-- SQLite: `[(2, 'b'), (3, None), (4, None), (10, 'ten'), (11, 'after ten'), (12, 'null id'), ... 7 rows]`
-- Hollow: `HollowError: no such column: rowid`
-
 ## 20_review_transactions.sql:110 (SQLite refuses it, Hollow answers)
 
     UPDATE shift SET id = id + 1
@@ -275,62 +268,6 @@
 - SQLite: `[('bob',), ('dan',), ('eve',)]`
 - Hollow: `HollowError: near "WITH": syntax error`
 
-## starling_11.sql:32 (Hollow error)
-
-    SELECT rowid, typeof(v) FROM ow ORDER BY rowid
-
-- SQLite: `[(1, 'integer'), (2, 'real'), (3, 'real'), (4, 'integer'), (5, 'integer')]`
-- Hollow: `HollowError: no such column: rowid`
-
-## starling_11.sql:34 (Hollow error)
-
-    UPDATE ow SET v = v + 1 WHERE rowid = 1
-
-- SQLite: `[]`
-- Hollow: `HollowError: no such column: rowid`
-
-## starling_11.sql:35 (Hollow error)
-
-    SELECT typeof(v), v > 9223372036854775807 FROM ow WHERE rowid = 1
-
-- SQLite: `[('real', 1)]`
-- Hollow: `HollowError: no such column: rowid`
-
-## starling_12.sql:3 (Hollow error)
-
-    SELECT rowid, oid, _rowid_, a FROM r1 ORDER BY rowid
-
-- SQLite: `[(1, 1, 1, 'x'), (2, 2, 2, 'y'), (3, 3, 3, 'z')]`
-- Hollow: `HollowError: no such column: rowid`
-
-## starling_12.sql:4 (Hollow error)
-
-    SELECT ROWID, Oid, _ROWID_ FROM r1 WHERE a = 'y'
-
-- SQLite: `[(2, 2, 2)]`
-- Hollow: `HollowError: no such column: ROWID`
-
-## starling_12.sql:5 (Hollow error)
-
-    SELECT * FROM r1 ORDER BY rowid DESC
-
-- SQLite: `[('z', 30), ('y', 20), ('x', 10)]`
-- Hollow: `HollowError: no such column: rowid`
-
-## starling_12.sql:6 (Hollow error)
-
-    SELECT typeof(rowid), max(rowid), min(oid), count(_rowid_) FROM r1
-
-- SQLite: `[('integer', 3, 1, 3)]`
-- Hollow: `HollowError: no such column: rowid`
-
-## starling_12.sql:7 (Hollow error)
-
-    SELECT r1.rowid, r1.a FROM r1 WHERE r1.oid > 1 ORDER BY r1._rowid_
-
-- SQLite: `[(2, 'y'), (3, 'z')]`
-- Hollow: `HollowError: no such column: r1.oid`
-
 ## starling_12.sql:8 (Hollow error)
 
     INSERT INTO r1 (rowid, a, b) VALUES (100, 'w', 40)
@@ -338,12 +275,12 @@
 - SQLite: `[]`
 - Hollow: `HollowError: table r1 has no column named rowid`
 
-## starling_12.sql:10 (Hollow error)
+## starling_12.sql:10 (different rows)
 
     SELECT rowid, a FROM r1 WHERE rowid >= 100 ORDER BY rowid
 
 - SQLite: `[(100, 'w'), (101, 'v')]`
-- Hollow: `HollowError: no such column: rowid`
+- Hollow: `[]`
 
 ## starling_12.sql:11 (Hollow error)
 
@@ -366,40 +303,26 @@
 - SQLite: `[]`
 - Hollow: `HollowError: table r1 has no column named rowid`
 
-## starling_12.sql:16 (Hollow error)
+## starling_12.sql:16 (different rows)
 
     SELECT rowid, a FROM r1 ORDER BY rowid
 
 - SQLite: `[(2, 'y'), (3, 'z'), (7, 'u'), (100, 'w'), (101, 'v'), (200, 'x')]`
-- Hollow: `HollowError: no such column: rowid`
+- Hollow: `[(1, 'x'), (2, 'y'), (3, 'z'), (4, 'v')]`
 
-## starling_12.sql:17 (Hollow error)
+## starling_12.sql:17 (rows changed: SQLite 1, Hollow 0)
 
     DELETE FROM r1 WHERE oid = 200
 
 - SQLite: `[]`
-- Hollow: `HollowError: no such column: oid`
+- Hollow: `[]`
 
-## starling_12.sql:18 (Hollow error)
+## starling_12.sql:18 (different rows)
 
     SELECT group_concat(rowid, ',') FROM (SELECT rowid FROM r1 ORDER BY rowid)
 
 - SQLite: `[('2,3,7,100,101',)]`
-- Hollow: `HollowError: no such column: rowid`
-
-## starling_12.sql:21 (Hollow error)
-
-    SELECT id, rowid, oid, _rowid_, rowid = id FROM r2 ORDER BY rowid
-
-- SQLite: `[(5, 5, 5, 5, 1), (9, 9, 9, 9, 1)]`
-- Hollow: `HollowError: no such column: rowid`
-
-## starling_12.sql:22 (Hollow error)
-
-    SELECT * FROM r2 WHERE _rowid_ = 9
-
-- SQLite: `[(9, 'q')]`
-- Hollow: `HollowError: no such column: _rowid_`
+- Hollow: `[('1,2,3,4',)]`
 
 ## starling_12.sql:23 (Hollow error)
 
@@ -415,19 +338,12 @@
 - SQLite: `[(5, 'p'), (11, 'q')]`
 - Hollow: `[(5, 'p'), (9, 'q')]`
 
-## starling_12.sql:27 (Hollow error)
+## starling_12.sql:27 (different rows)
 
     SELECT rowid, oid, _rowid_ FROM r3 ORDER BY oid
 
 - SQLite: `[('shadow', 1, 1), ('also', 2, 2)]`
-- Hollow: `HollowError: no such column: oid`
-
-## starling_12.sql:31 (Hollow error)
-
-    SELECT rowid, id, a FROM r4 ORDER BY rowid
-
-- SQLite: `[(1, 50, 'm'), (2, 40, 'n')]`
-- Hollow: `HollowError: no such column: rowid`
+- Hollow: `[('also', 'also', 'also'), ('shadow', 'shadow', 'shadow')]`
 
 ## starling_12.sql:32 (Hollow error)
 
@@ -450,9 +366,9 @@
 - SQLite: `[('a', 1), ('b', 2)]`
 - Hollow: `HollowError: no such table: wr`
 
-## starling_12.sql:39 (Hollow error)
+## starling_12.sql:39 (different rows)
 
     SELECT a.rowid, b.rowid FROM r1 a JOIN r2 b ON a.rowid = b.rowid - 4 ORDER BY 1
 
 - SQLite: `[(7, 11)]`
-- Hollow: `HollowError: no such column: a.rowid`
+- Hollow: `[(1, 5)]`

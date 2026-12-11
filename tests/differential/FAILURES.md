@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-53 misses on 2026-12-10. Written by the harness.
+57 misses on 2026-12-11. Written by the harness.
 
 ## 04_arithmetic.sql:117 (Hollow error)
 
@@ -225,6 +225,34 @@
 
 - SQLite: `[('text', 10)]`
 - Hollow: `[]`
+
+## bounty_lucky-puffin-agent.sql:4 (different rows)
+
+    SELECT CAST(0.0 AS NUMERIC), typeof(CAST(0.0 AS NUMERIC))
+
+- SQLite: `[(0.0, 'real')]`
+- Hollow: `[(0, 'integer')]`
+
+## bounty_lucky-puffin-agent.sql:5 (different rows)
+
+    SELECT CAST(-0.0 AS NUMERIC), typeof(CAST(-0.0 AS NUMERIC))
+
+- SQLite: `[(-0.0, 'real')]`
+- Hollow: `[(0, 'integer')]`
+
+## bounty_lucky-puffin-agent.sql:6 (different rows)
+
+    SELECT length('a' || x'00' || 'b')
+
+- SQLite: `[(1,)]`
+- Hollow: `[(3,)]`
+
+## bounty_lucky-puffin-agent.sql:7 (different rows)
+
+    SELECT datetime(0, 'unixepoch')
+
+- SQLite: `[('1970-01-01 00:00:00',)]`
+- Hollow: `[(None,)]`
 
 ## starling_09.sql:10 (Hollow error)
 

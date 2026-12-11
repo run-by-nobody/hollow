@@ -1,6 +1,6 @@
 # Hollow scoreboard
 
-**3109 of 3166 statements answer like SQLite** (98.2%)
+**3123 of 3166 statements answer like SQLite** (98.6%)
 
 Date: 2026-12-11. Reference: SQLite 3.46.1 (Python sqlite3).
 Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
@@ -10,7 +10,7 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | create insert select | 90 | 90 | 100% |
 | where | 110 | 110 | 100% |
 | null logic | 116 | 116 | 100% |
-| arithmetic | 205 | 230 | 89% |
+| arithmetic | 217 | 230 | 94% |
 | order by | 102 | 102 | 100% |
 | limit | 90 | 90 | 100% |
 | distinct | 91 | 91 | 100% |
@@ -30,7 +30,7 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | review collate expr | 132 | 132 | 100% |
 | review compound from | 110 | 111 | 99% |
 | review correlated | 35 | 35 | 100% |
-| review disk | 40 | 42 | 95% |
+| review disk | 42 | 42 | 100% |
 | review in exists | 72 | 72 | 100% |
 | review indexes | 203 | 203 | 100% |
 | review transactions | 99 | 101 | 98% |
@@ -51,12 +51,12 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | transactions more | 59 | 59 | 100% |
 | type affinity | 50 | 50 | 100% |
 | upsert | 27 | 27 | 100% |
-| **all** | **3109** | **3166** | **98.2%** |
+| **all** | **3123** | **3166** | **98.6%** |
 
-Misses by kind: Hollow error 37, different rows 18, SQLite refuses it, Hollow answers 1, rows changed 1.
+Misses by kind: Hollow error 27, different rows 14, SQLite refuses it, Hollow answers 1, rows changed 1.
 Every miss, with both answers: `tests/differential/FAILURES.md`.
 
-Of the 3109 passes, 246 are two refusals (SQLite raises, Hollow raises); in 3 of those Hollow only fails to parse
+Of the 3123 passes, 246 are two refusals (SQLite raises, Hollow raises); in 3 of those Hollow only fails to parse
 while SQLite refuses for another reason. They count as passes today; they are not proof of anything.
 
 Rules: a Hollow error where SQLite answers is a miss, never a skip. 1 and 1.0 are different answers.

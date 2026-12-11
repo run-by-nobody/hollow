@@ -147,6 +147,10 @@ def tokenize(sql):
             elif word.upper() in KEYWORDS:
                 out.append(Token('KEYWORD', word.upper(), i))
                 i = j
+            elif word.upper() in ('CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP'):
+                # a bare keyword wins over a column of that name; quoted "CURRENT_DATE" stays IDENT
+                out.append(Token('DTKW', word, i))
+                i = j
             else:
                 out.append(Token('IDENT', word, i))
                 i = j

@@ -63,7 +63,7 @@ class Parser:
 
     def ident(self):
         t = self.tok
-        if t.kind != 'IDENT':
+        if t.kind not in ('IDENT', 'DTKW'):
             raise self.error()
         self.i += 1
         return t.value
@@ -811,6 +811,11 @@ class Parser:
             args = [] if self.at_op(')') else self.expr_list()
             self.expect_op(')')
             return self._window_suffix(N.Func(t.value.lower(), args, False, False))
+        if t.kind == 'DTKW':
+            # CURRENT_DATE / CURRENT_TIME / CURRENT_TIMESTAMP: UTC text, as SQLite gives them
+            self.i += 1
+            fn = {'CURRENT_DATE': 'date', 'CURRENT_TIME': 'time'}.get(t.value.upper(), 'datetime')
+            return N.Func(fn, [N.Literal('now')], False, False)
         if t.kind == 'IDENT':
             self.i += 1
             if self.op('('):

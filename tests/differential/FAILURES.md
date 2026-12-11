@@ -1,69 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-57 misses on 2026-12-11. Written by the harness.
-
-## 04_arithmetic.sql:117 (Hollow error)
-
-    SELECT typeof(CURRENT_DATE), length(CURRENT_DATE)
-
-- SQLite: `[('text', 10)]`
-- Hollow: `HollowError: no such column: CURRENT_DATE`
-
-## 04_arithmetic.sql:118 (Hollow error)
-
-    SELECT typeof(CURRENT_TIME), length(CURRENT_TIME)
-
-- SQLite: `[('text', 8)]`
-- Hollow: `HollowError: no such column: CURRENT_TIME`
-
-## 04_arithmetic.sql:119 (Hollow error)
-
-    SELECT typeof(CURRENT_TIMESTAMP), length(CURRENT_TIMESTAMP)
-
-- SQLite: `[('text', 19)]`
-- Hollow: `HollowError: no such column: CURRENT_TIMESTAMP`
-
-## 04_arithmetic.sql:120 (Hollow error)
-
-    SELECT substr(CURRENT_DATE, 5, 1), substr(CURRENT_DATE, 8, 1)
-
-- SQLite: `[('-', '-')]`
-- Hollow: `HollowError: no such column: CURRENT_DATE`
-
-## 04_arithmetic.sql:121 (Hollow error)
-
-    SELECT substr(CURRENT_TIME, 3, 1), substr(CURRENT_TIME, 6, 1)
-
-- SQLite: `[(':', ':')]`
-- Hollow: `HollowError: no such column: CURRENT_TIME`
-
-## 04_arithmetic.sql:122 (Hollow error)
-
-    SELECT substr(CURRENT_TIMESTAMP, 11, 1), substr(CURRENT_TIMESTAMP, 14, 1), substr(CURRENT_TIMESTAMP, 17, 1)
-
-- SQLite: `[(' ', ':', ':')]`
-- Hollow: `HollowError: no such column: CURRENT_TIMESTAMP`
-
-## 04_arithmetic.sql:123 (Hollow error)
-
-    SELECT CURRENT_DATE = substr(CURRENT_TIMESTAMP, 1, 10)
-
-- SQLite: `[(1,)]`
-- Hollow: `HollowError: no such column: CURRENT_DATE`
-
-## 04_arithmetic.sql:127 (different rows)
-
-    SELECT length(CURRENT_DATE) FROM curcol
-
-- SQLite: `[(10,)]`
-- Hollow: `[(7,)]`
-
-## 04_arithmetic.sql:128 (Hollow error)
-
-    SELECT CURRENT_DATE = substr(CURRENT_TIMESTAMP, 1, 10) FROM curcol
-
-- SQLite: `[(1,)]`
-- Hollow: `HollowError: no such column: CURRENT_TIMESTAMP`
+43 misses on 2026-12-11. Written by the harness.
 
 ## 04_arithmetic.sql:132 (Hollow error)
 
@@ -85,27 +22,6 @@
 
 - SQLite: `[(1,)]`
 - Hollow: `HollowError: no such column: CURRENT_DATE`
-
-## 04_arithmetic.sql:137 (Hollow error)
-
-    INSERT INTO curdef DEFAULT VALUES
-
-- SQLite: `[]`
-- Hollow: `HollowError: no such column: CURRENT_DATE`
-
-## 04_arithmetic.sql:138 (different rows)
-
-    SELECT typeof(d), length(d), typeof(t), length(t), typeof(s), length(s) FROM curdef
-
-- SQLite: `[('text', 10, 'text', 8, 'text', 19)]`
-- Hollow: `[]`
-
-## 04_arithmetic.sql:139 (different rows)
-
-    SELECT d = substr(s, 1, 10), t = substr(s, 12, 8) FROM curdef
-
-- SQLite: `[(1, 1)]`
-- Hollow: `[]`
 
 ## 04_arithmetic.sql:183 (Hollow error)
 
@@ -211,20 +127,6 @@
 
 - SQLite: `[]`
 - Hollow: `[(1.0,)]`
-
-## 28_review_disk.sql:13 (Hollow error)
-
-    INSERT INTO f (id) VALUES (1)
-
-- SQLite: `[]`
-- Hollow: `HollowError: no such column: CURRENT_DATE`
-
-## 28_review_disk.sql:14 (different rows)
-
-    SELECT typeof(day), length(day) FROM f
-
-- SQLite: `[('text', 10)]`
-- Hollow: `[]`
 
 ## bounty_lucky-puffin-agent.sql:4 (different rows)
 

@@ -253,7 +253,28 @@ def _wrap(n, a, b, op):
     return float(a) * float(b)
 
 
+def _modulo_int(v):
+    """The integer a % operand is read as: text by its leading integer ('1e2' is 1, '1.5e1' is 1)."""
+    if isinstance(v, str):
+        m = re.match(r"[ \t\n\r\f\v]*[+-]?[0-9]*", v)
+        digits = m.group(0).strip()
+        return int(digits) if digits not in ("", "+", "-") else 0
+    return to_integer(v)
+
+
 def arithmetic(op, a, b):
+    if op == "%":
+        if a is None or b is None:
+            return None
+        ia, ib = _modulo_int(a), _modulo_int(b)
+        if ib == 0:
+            return None
+        r = abs(ia) % abs(ib)  # the sign follows the left operand, like C
+        if ia < 0:
+            r = -r
+        # the result is a real when either operand reads as a real (text '1e2' does)
+        as_real = not (isinstance(to_number(a), int) and isinstance(to_number(b), int))
+        return float(r) if as_real else r
     a = to_number(a)
     b = to_number(b)
     if a is None or b is None:
@@ -478,15 +499,117 @@ def _f_round(x, digits=0):
     return float(q) + 0.0
 
 
-def _f_substr(s, start, length=None):
-    if s is None or start is None:
+# printf(format, ...) / format(...): SQLite's conversions. A missing argument reads as
+# 0 (numbers) or '' (text); a NULL number is 0 and a NULL text is ''. Flags: - + space 0 , #.
+_PRINTF_SPEC = re.compile(r"%([-+ 0,#!]*)(\*|[0-9]+)?(?:\.(\*|[0-9]+))?[hlLqjzt]*([a-zA-Z%])")
+
+
+def _printf_body(flags, prec, conv, arg):
+    """The digits of one number conversion, and its sign (or 0x/0 prefix), before width padding."""
+    if conv in "di":
+        n = to_integer(arg) or 0
+        digits = str(abs(n))
+        if prec is not None:
+            digits = digits.rjust(prec, "0")
+        if "," in flags:
+            digits = format(int(digits), ",")
+        sign = "-" if n < 0 else ("+" if "+" in flags else (" " if " " in flags else ""))
+        return digits, sign
+    if conv in "fFeEgG":
+        x = to_number(arg) or 0
+        x = float(x)
+        p = 6 if prec is None else prec
+        if conv in "fF":
+            digits = format(abs(x), ",.%df" % p if "," in flags else ".%df" % p)
+        else:
+            digits = ("%%.%d%s" % (p, conv)) % abs(x)
+        sign = "-" if x < 0 else ("+" if "+" in flags else (" " if " " in flags else ""))
+        return digits, sign
+    if conv in "xXo":
+        n = to_integer(arg) or 0
+        if n < 0:
+            n += 1 << 64  # shown as the 64-bit two's complement, as in C
+        digits = format(n, "o" if conv == "o" else conv)
+        if prec is not None:
+            digits = digits.rjust(prec, "0")
+        prefix = ""
+        if "#" in flags and n:
+            prefix = {"x": "0x", "X": "0X", "o": "0"}[conv]
+        return digits, prefix
+    raise HollowError("unknown printf conversion %r" % conv)
+
+
+def _f_printf(fmt, *args):
+    if fmt is None:
         return None
+    text = to_text(fmt)
+    out = []
+    pos = 0
+    used = 0
+    for m in _PRINTF_SPEC.finditer(text):
+        out.append(text[pos:m.start()])
+        pos = m.end()
+        flags, width, prec, conv = m.group(1), m.group(2), m.group(3), m.group(4)
+        if conv == "%":
+            out.append("%")
+            continue
+
+        def take():
+            nonlocal used
+            v = args[used] if used < len(args) else None
+            used += 1
+            return v
+
+        if width == "*":
+            w = to_integer(take()) or 0
+            if w < 0:
+                flags, w = flags + "-", -w
+            width = w
+        else:
+            width = int(width) if width else 0
+        if prec == "*":
+            prec = to_integer(take()) or 0
+        elif prec is not None:
+            prec = int(prec)
+        arg = take()
+        if conv in ("d", "i", "f", "F", "e", "E", "g", "G", "x", "X", "o"):
+            digits, sign = _printf_body(flags, prec, conv, arg)  # sign: the sign or the 0x prefix
+            body = sign + digits
+            if "0" in flags and "-" not in flags and prec is None and len(body) < width:
+                body = sign + digits.rjust(width - len(sign), "0")
+        elif conv == "s":
+            body = "" if arg is None else to_text(arg)
+            if prec is not None:
+                body = body[:prec]
+        elif conv == "c":
+            body = ("" if arg is None else to_text(arg))[:1]
+        elif conv == "q":
+            body = ("" if arg is None else to_text(arg)).replace("'", "''")
+        elif conv == "Q":
+            body = "NULL" if arg is None else "'" + to_text(arg).replace("'", "''") + "'"
+        elif conv == "w":
+            body = ("" if arg is None else to_text(arg)).replace('"', '""')
+        else:
+            body = m.group(0)  # an unknown conversion is copied as it is
+        if len(body) < width:
+            body = body.ljust(width) if "-" in flags else body.rjust(width)
+        out.append(body)
+    out.append(text[pos:])
+    return "".join(out)
+
+
+_NO_LENGTH = object()
+
+
+def _f_substr(s, start, length=_NO_LENGTH):
+    if s is None or start is None or length is None:
+        return None  # a NULL length gives NULL, as in SQLite
     is_blob = isinstance(s, bytes)
     if not is_blob:
         s = to_text(s)
     n = len(s)
     p1 = to_integer(start)
-    if length is None:
+    if length is _NO_LENGTH:
         p2 = n + abs(p1) + 1
         neg = False
     else:
@@ -994,6 +1117,8 @@ SCALARS = {
     "typeof": (_f_typeof, 1, 1),
     "round": (_f_round, 1, 2),
     "substr": (_f_substr, 2, 3),
+    "printf": (_f_printf, 1, 999),
+    "format": (_f_printf, 1, 999),
     "substring": (_f_substr, 2, 3),
     "trim": (_trim("b"), 1, 2),
     "ltrim": (_trim("l"), 1, 2),

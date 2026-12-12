@@ -793,6 +793,15 @@ def _aggregate(func, scope, rows, aliases):
     Returns (value, index of the row that gave it or None).
     """
     name = func.name.lower()
+    if getattr(func, "filter", None) is not None:
+        # agg(...) FILTER (WHERE e): only the rows where e is true reach the aggregate
+        fenv = RowEnv(scope, None, aliases)
+        kept = []
+        for row in rows:
+            fenv.row = row
+            if truthy(evaluate(func.filter, fenv)):
+                kept.append(row)
+        rows = kept
     if getattr(func, "star", False):
         if name != "count":
             raise HollowError("wrong number of arguments to function %s()" % name)

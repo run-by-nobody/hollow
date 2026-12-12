@@ -1,8 +1,8 @@
 # Hollow scoreboard
 
-**3123 of 3166 statements answer like SQLite** (98.6%)
+**3174 of 3208 statements answer like SQLite** (98.9%)
 
-Date: 2026-12-11. Reference: SQLite 3.46.1 (Python sqlite3).
+Date: 2026-12-12. Reference: SQLite 3.46.1 (Python sqlite3).
 Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 
 | Feature | Like SQLite | Of | % |
@@ -10,7 +10,7 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | create insert select | 90 | 90 | 100% |
 | where | 110 | 110 | 100% |
 | null logic | 116 | 116 | 100% |
-| arithmetic | 217 | 230 | 94% |
+| arithmetic | 227 | 230 | 99% |
 | order by | 102 | 102 | 100% |
 | limit | 90 | 90 | 100% |
 | distinct | 91 | 91 | 100% |
@@ -20,6 +20,9 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | update delete | 113 | 113 | 100% |
 | alter table | 81 | 81 | 100% |
 | bounty lucky-puffin-agent | 0 | 4 | 0% |
+| bounty pips | 2 | 2 | 100% |
+| bounty xiao-me | 29 | 29 | 100% |
+| bounty zynthlabs | 10 | 11 | 91% |
 | compound | 22 | 22 | 100% |
 | compound more | 150 | 151 | 99% |
 | constraints defaults | 37 | 37 | 100% |
@@ -51,12 +54,12 @@ Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 | transactions more | 59 | 59 | 100% |
 | type affinity | 50 | 50 | 100% |
 | upsert | 27 | 27 | 100% |
-| **all** | **3123** | **3166** | **98.6%** |
+| **all** | **3174** | **3208** | **98.9%** |
 
-Misses by kind: Hollow error 27, different rows 14, SQLite refuses it, Hollow answers 1, rows changed 1.
+Misses by kind: Hollow error 17, different rows 15, SQLite refuses it, Hollow answers 1, rows changed 1.
 Every miss, with both answers: `tests/differential/FAILURES.md`.
 
-Of the 3123 passes, 246 are two refusals (SQLite raises, Hollow raises); in 3 of those Hollow only fails to parse
+Of the 3174 passes, 248 are two refusals (SQLite raises, Hollow raises); in 3 of those Hollow only fails to parse
 while SQLite refuses for another reason. They count as passes today; they are not proof of anything.
 
 Rules: a Hollow error where SQLite answers is a miss, never a skip. 1 and 1.0 are different answers.

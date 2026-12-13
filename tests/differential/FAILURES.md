@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-34 misses on 2026-12-12. Written by the harness.
+33 misses on 2026-12-13. Written by the harness.
 
 ## 04_arithmetic.sql:132 (Hollow error)
 
@@ -106,13 +106,6 @@
 
 - SQLite: `[(10,), (7,), (4,)]`
 - Hollow: `HollowError: WITH RECURSIVE with ORDER BY on the body is not supported`
-
-## starling_09.sql:27 (Hollow error)
-
-    SELECT g, sum(v), row_number() OVER (ORDER BY sum(v) DESC) FROM s GROUP BY g ORDER BY g
-
-- SQLite: `[(None, 15, 3), ('x', 50, 1), ('y', 35, 2)]`
-- Hollow: `HollowError: no such function: row_number`
 
 ## starling_10.sql:23 (Hollow error)
 

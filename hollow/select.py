@@ -738,7 +738,11 @@ def _collect_aggregates(expr, out):
     if expr is None:
         return
     if getattr(expr, "over", None) is not None:
-        return   # a window function is computed per row, not as a group aggregate
+        # a window function is computed per row, not as a group aggregate; but an
+        # aggregate inside its arguments or OVER clause (OVER (ORDER BY sum(v))) is one
+        for child in list(expr.args or ()) + list(_children(expr.over)):
+            _collect_aggregates(child, out)
+        return
     if is_aggregate(expr):
         for a in expr.args or ():
             inner = []
@@ -978,7 +982,9 @@ def _frame_span(frame, pos, P, keys, order, starts, ends, peer, scope, rows, ali
     return lo, hi
 
 
-def _window_values(db, scope, aliases, rows, winfuncs, named):
+def _window_values(db, scope, aliases, rows, winfuncs, named, envs=None):
+    # envs: one RowEnv per row when the rows are groups of a GROUP BY (they carry the
+    # group's aggregate values); None for plain rows
     n = len(rows)
     env = RowEnv(scope, None, aliases)
     results = {}
@@ -988,8 +994,9 @@ def _window_values(db, scope, aliases, rows, winfuncs, named):
         groups, seen_order = {}, []
         if partition:
             for i in range(n):
-                env.row = rows[i]
-                key = tuple(sort_key(evaluate(e, env)) for e in partition)
+                ev = envs[i] if envs is not None else env
+                ev.row = rows[i]
+                key = tuple(sort_key(evaluate(e, ev)) for e in partition)
                 if key not in groups:
                     groups[key] = []
                     seen_order.append(key)
@@ -999,19 +1006,20 @@ def _window_values(db, scope, aliases, rows, winfuncs, named):
             seen_order = [None]
         valmap = [None] * n
         for key in seen_order:
-            _window_partition(scope, aliases, rows, groups[key], order, frame, func, valmap)
+            _window_partition(scope, aliases, rows, groups[key], order, frame, func, valmap, envs)
         results[id(func)] = valmap
     return results
 
 
-def _window_partition(scope, aliases, rows, idxs, order, frame, func, valmap):
+def _window_partition(scope, aliases, rows, idxs, order, frame, func, valmap, envs=None):
     env = RowEnv(scope, None, aliases)
     # order keys and sorted positions
     if order:
         keys = {}
         for i in idxs:
-            env.row = rows[i]
-            keys[i] = tuple(evaluate(oi.expr, env) for oi in order)
+            ev = envs[i] if envs is not None else env
+            ev.row = rows[i]
+            keys[i] = tuple(evaluate(oi.expr, ev) for oi in order)
         descs = [bool(oi.desc) for oi in order]
         nulls = [oi.nulls for oi in order]
 
@@ -1057,6 +1065,8 @@ def _window_partition(scope, aliases, rows, idxs, order, frame, func, valmap):
 
     for pos in range(nump):
         orig = P[pos]
+        if envs is not None:
+            env = envs[orig]
         env.row = rows[orig]
         if name == "row_number":
             valmap[orig] = pos + 1
@@ -1528,6 +1538,7 @@ def run_select(db, stmt, outer=None):
             ordered = [groups[k] for k in sorted(groups)]
         else:
             ordered = [rows]  # no GROUP BY: one group, even over zero rows
+        kept_envs = []
         for group in ordered:
             values = {}
             bare_row = None
@@ -1546,6 +1557,16 @@ def run_select(db, stmt, outer=None):
             env = RowEnv(scope, bare_row, aliases, values)
             if having is not None and not truthy(evaluate(having, env)):
                 continue
+            kept_envs.append(env)
+        if winfuncs:
+            # window functions run after GROUP BY and HAVING, over the groups that are left:
+            # each group's aggregates are visible inside OVER (ORDER BY sum(v))
+            kept_rows = [e.row for e in kept_envs]
+            winvals = _window_values(db, scope, aliases, kept_rows, winfuncs, named_windows, kept_envs)
+            for i, env in enumerate(kept_envs):
+                for fid, col in winvals.items():
+                    env.aggregates[fid] = col[i]
+        for env in kept_envs:
             emit(env)
     elif winfuncs:
         winvals = _window_values(db, scope, aliases, rows, winfuncs, named_windows)

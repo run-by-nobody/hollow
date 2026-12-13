@@ -267,9 +267,11 @@ class BTree:
         node = self._nodes.get(self._last_leaf)
         if node is not None and node.leaf and node.entries and n == len(node.entries[0][0]) - 1:
             # A whole key, and it lies inside the leaf of the last lookup: no walk.
-            # A leaf that begins with the key holds the first entry of that key,
-            # splits fall between keys.
-            if node.entries[0][0][:n] <= low <= node.entries[-1][0][:n]:
+            # Only when the leaf starts with a STRICTLY smaller key: then no entry of
+            # this key can sit in an earlier leaf. A leaf that starts with the key
+            # itself may be the second half of a key cut across leaves (a value too
+            # big for one page still splits), so it must walk from the root.
+            if node.entries[0][0][:n] < low <= node.entries[-1][0][:n]:
                 return node, bisect_left(node.entries, low, key=lambda e: e[0][:n])
         page_no = self.root
         node = self._node(page_no)

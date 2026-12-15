@@ -664,13 +664,19 @@ class HeapStorage:
         return [row[p] if p < len(row) else None for p in positions]
 
     # -- rows -----------------------------------------------------------
-    def insert(self, table, row):
+    def insert(self, table, row, rowid=None):
         heap = self._heap(table)
-        rowid = heap.next_rowid
+        if rowid is None:
+            rowid = heap.next_rowid
+        elif rowid in heap:
+            raise StorageError("rowid %d already exists" % rowid)
         heap.insert(rowid, encode_row(row))
         for tree, positions in self._table_indexes(table):
             tree.insert(self._key(row, positions), rowid)
         return rowid
+
+    def has_rowid(self, table, rowid):
+        return rowid in self._heap(table)
 
     def scan(self, table):
         heap = self._heap(table)

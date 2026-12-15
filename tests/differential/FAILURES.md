@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-33 misses on 2026-12-15. Written by the harness.
+29 misses on 2026-12-15. Written by the harness.
 
 ## 04_arithmetic.sql:132 (Hollow error)
 
@@ -128,34 +128,6 @@
 - SQLite: `[('bob',), ('dan',), ('eve',)]`
 - Hollow: `HollowError: near "WITH": syntax error`
 
-## starling_12.sql:8 (Hollow error)
-
-    INSERT INTO r1 (rowid, a, b) VALUES (100, 'w', 40)
-
-- SQLite: `[]`
-- Hollow: `HollowError: table r1 has no column named rowid`
-
-## starling_12.sql:10 (different rows)
-
-    SELECT rowid, a FROM r1 WHERE rowid >= 100 ORDER BY rowid
-
-- SQLite: `[(100, 'w'), (101, 'v')]`
-- Hollow: `[]`
-
-## starling_12.sql:11 (Hollow error)
-
-    INSERT INTO r1 (oid, a) VALUES ('7', 'u')
-
-- SQLite: `[]`
-- Hollow: `HollowError: table r1 has no column named oid`
-
-## starling_12.sql:12 (different rows)
-
-    SELECT rowid, typeof(rowid), a FROM r1 WHERE a = 'u'
-
-- SQLite: `[(7, 'integer', 'u')]`
-- Hollow: `[]`
-
 ## starling_12.sql:15 (Hollow error)
 
     UPDATE r1 SET rowid = 200 WHERE a = 'x'
@@ -168,7 +140,7 @@
     SELECT rowid, a FROM r1 ORDER BY rowid
 
 - SQLite: `[(2, 'y'), (3, 'z'), (7, 'u'), (100, 'w'), (101, 'v'), (200, 'x')]`
-- Hollow: `[(1, 'x'), (2, 'y'), (3, 'z'), (4, 'v')]`
+- Hollow: `[(1, 'x'), (2, 'y'), (3, 'z'), (7, 'u'), (100, 'w'), (101, 'v')]`
 
 ## starling_12.sql:17 (rows changed: SQLite 1, Hollow 0)
 
@@ -182,7 +154,7 @@
     SELECT group_concat(rowid, ',') FROM (SELECT rowid FROM r1 ORDER BY rowid)
 
 - SQLite: `[('2,3,7,100,101',)]`
-- Hollow: `[('1,2,3,4',)]`
+- Hollow: `[('1,2,3,7,100,101',)]`
 
 ## starling_12.sql:23 (Hollow error)
 

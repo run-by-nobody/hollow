@@ -20,6 +20,24 @@ def _constant_default(node):
     return False
 
 
+ROWID = -1                                  # INSERT target: the rowid itself
+ROWID_NAMES = ('rowid', 'oid', '_rowid_')
+
+
+def _explicit_rowid(value):
+    """The rowid written in an INSERT: NULL means the next one, text like '7' is 7."""
+    if value is None:
+        return None
+    n = coerce(value, 'INTEGER')
+    if isinstance(n, float) and n.is_integer():
+        n = int(n)
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise HollowError('datatype mismatch')
+    if n < 0:
+        raise HollowError('negative rowids are not supported yet')
+    return n
+
+
 def affinity(type_name):
     """SQLite's column affinity for a declared type."""
     t = type_name.upper()
@@ -735,6 +753,13 @@ class Database:
                 return i
         raise HollowError('table %s has no column named %s' % (table, name))
 
+    def _target(self, table, cols, name, auto):
+        """Where an INSERT column goes: a real column; for rowid, oid or _rowid_ the
+        INTEGER PRIMARY KEY if there is one (it is the rowid), else the rowid itself."""
+        if name.lower() not in ROWID_NAMES or any(c.name.lower() == name.lower() for c in cols):
+            return self._position(table, cols, name)
+        return auto if auto is not None else ROWID
+
     def _scope(self, table, cols):
         """The scope of UPDATE and DELETE: column affinities (so WHERE id = '3' finds 3)
         and the database, so that WHERE may hold a subquery."""
@@ -751,13 +776,15 @@ class Database:
         cols = self.schema(stmt.table)
         conflict = getattr(stmt, 'conflict', None)
         default_values = (stmt.rows == 'DEFAULT')
+        # INTEGER PRIMARY KEY is the rowid: NULL means "the next one"
+        auto = next((i for i, c in enumerate(cols) if c.primary_key and c.type == 'INTEGER'), None)
         if default_values:
             targets = []
             incoming = [()]
         elif stmt.columns is None:
             targets = list(range(len(cols)))
         else:
-            targets = [self._position(stmt.table, cols, n) for n in stmt.columns]
+            targets = [self._target(stmt.table, cols, n, auto) for n in stmt.columns]
         if not default_values:
             if stmt.select is not None:
                 incoming = run_select(self, stmt.select).rows
@@ -771,16 +798,20 @@ class Database:
                 raise HollowError('%d values for %d columns' % (len(values), len(targets)))
         affs = [affinity(c.type) for c in cols]
         defaults = [None if c.default is None else evaluate(c.default, EMPTY) for c in cols]
-        # INTEGER PRIMARY KEY is the rowid: NULL means "the next one"
-        auto = next((i for i, c in enumerate(cols) if c.primary_key and c.type == 'INTEGER'), None)
         known = self._known_keys(table, cols, auto)
         high = known['high']
         new = []
+        rids = []          # the rowid given in the statement, per row; None = the next one
         auto_null = []     # which rows had their rowid auto-assigned (NULL), per row
         for values in incoming:
             row = list(defaults)
+            rid = None
             for i, v in zip(targets, values):
-                row[i] = v
+                if i == ROWID:
+                    rid = _explicit_rowid(v)
+                else:
+                    row[i] = v
+            rids.append(rid)
             row = [coerce(v, a) for v, a in zip(row, affs)]
             is_auto = False
             if auto is not None:
@@ -793,6 +824,9 @@ class Database:
             auto_null.append(is_auto)
             new.append(tuple(row))
 
+        given = any(r is not None for r in rids)
+        if given and (getattr(stmt, 'upsert', None) is not None or conflict in ('IGNORE', 'REPLACE')):
+            raise HollowError('an explicit rowid is not supported with OR IGNORE, OR REPLACE or UPSERT yet')
         if getattr(stmt, 'upsert', None) is not None:
             return self._insert_upsert(stmt, table, cols, new)
         if conflict == 'IGNORE':
@@ -832,9 +866,20 @@ class Database:
                                       % ', '.join('%s.%s' % (stmt.table, n) for n in entry[2]))
                 mine.add(k)
             fresh_index.append((there, mine))
+        if given:
+            seen = set()
+            for rid in rids:
+                if rid is None:
+                    continue
+                if rid in seen or self.storage.has_rowid(table, rid):
+                    raise HollowError('UNIQUE constraint failed: %s.rowid' % stmt.table)
+                seen.add(rid)
         try:
-            for row in new:
-                self.storage.insert(table, row)
+            for row, rid in zip(new, rids):
+                if rid is None:
+                    self.storage.insert(table, row)
+                else:
+                    self.storage.insert(table, row, rid)
         except BaseException:
             self._keys.pop(table, None)
             raise

@@ -42,11 +42,17 @@ class MemoryStorage:
     def schema(self):
         return {name: t['columns'] for name, t in self._tables.items()}
 
-    def insert(self, table, row):
+    def insert(self, table, row, rowid=None):
         t = self._tables[table]
-        rowid = max(t['rows'], default=0) + 1      # like SQLite: one more than the highest
+        if rowid is None:
+            rowid = max(t['rows'], default=0) + 1  # like SQLite: one more than the highest
+        elif rowid in t['rows']:
+            raise StorageError("rowid %d already exists" % rowid)
         t['rows'][rowid] = tuple(row)
         return rowid
+
+    def has_rowid(self, table, rowid):
+        return rowid in self._tables[table]['rows']
 
     def scan(self, table):
         """(rowid, row) in rowid order. A snapshot: the caller may write while reading."""

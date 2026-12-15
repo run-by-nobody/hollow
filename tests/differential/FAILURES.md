@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-33 misses on 2026-12-13. Written by the harness.
+33 misses on 2026-12-15. Written by the harness.
 
 ## 04_arithmetic.sql:132 (Hollow error)
 

@@ -105,7 +105,10 @@ def run_until_cut(path, statements, disk):
         except Exception:
             pass                                 # refused, or not understood: no change expected
         marks.append(disk.writes)
-    db.close()
+    try:
+        db.close()                               # a checkpoint runs here: a cut may fall in it
+    except Crash:
+        return len(statements), marks            # every statement ran; the cut is in its aftermath
     return None, marks
 
 
@@ -135,7 +138,9 @@ class CutDuringOutsideCorpus(unittest.TestCase):
                 with disk:
                     i, _ = run_until_cut(path, statements, disk)
                 self.assertIsNotNone(i, 'cut %d of %d never fell' % (k, total))
-                kind, got = hollow_state(path) if os.path.exists(path) else ('ok', {})
+                # a database whose committed rows still sit in the log has no main file yet
+                exists = os.path.exists(path) or os.path.exists(path + '-wal')
+                kind, got = hollow_state(path) if exists else ('ok', {})
                 before, after = durable[max(i - 1, 0)], durable[i]
                 if kind == 'broken':
                     verdict = 'broken'

@@ -6,7 +6,10 @@ Here nothing is cut: every statement of tests/corpus/starling_*.sql runs, the pr
 dropped without close(), and a clean process reopens the file.
 Two checks per file:
   1. what the reopened file holds equals what the same process saw in memory at the end
-     (the disk round trip loses nothing that the engine had answered for);
+     (the disk round trip loses nothing that the engine had answered for). A file that ends
+     inside an open BEGIN (starling_13) is not compared here: what the process saw includes
+     the rows of that open transaction, which a power cut must roll back. Check 2 judges it
+     against SQLite's committed state instead;
   2. for the files Hollow fully supports, that state is also what SQLite holds at the end
      (durable[-1] from sqlite_states, the same judge as the crash corpus).
 starling_12 uses WITHOUT ROWID and the rowid pseudo-column, which Hollow does not have yet
@@ -36,6 +39,17 @@ def tables_of(db):
     return {n: corpus.norm(db.execute('SELECT * FROM "%s"' % n).rows) for n in sorted(db.storage.schema())}
 
 
+def ends_in_open_transaction(statements):
+    open_tx = False
+    for _, sql in statements:
+        u = sql.strip().upper()
+        if u.startswith('BEGIN'):
+            open_tx = True
+        elif u.startswith(('COMMIT', 'END', 'ROLLBACK')):
+            open_tx = False
+    return open_tx
+
+
 class FinalCommitSurvives(unittest.TestCase):
     def run_file(self, fn):
         statements = harness.read_statements(os.path.join(corpus.CORPUS, fn))
@@ -60,8 +74,10 @@ class FinalCommitSurvives(unittest.TestCase):
     def test_reopen_matches_what_the_process_saw(self):
         for fn in FILES:
             with self.subTest(fn):
-                _, seen, kind, reopened = self.run_file(fn)
+                statements, seen, kind, reopened = self.run_file(fn)
                 self.assertEqual(kind, 'ok', '%s: the file does not open: %s' % (fn, reopened))
+                if ends_in_open_transaction(statements):
+                    continue                     # judged by check 2 against SQLite's committed state
                 self.assertEqual(reopened, seen, '%s: the reopened file lost rows the process had' % fn)
 
     def test_reopen_matches_sqlite_at_the_end(self):

@@ -113,7 +113,8 @@ class Database:
         return [self.run(s) for s in parse(sql)]
 
     def close(self):
-        self.storage.commit()
+        # No commit here: like SQLite, an open transaction is rolled back at close().
+        # storage.close() does that for a file; a bare SAVEPOINT;RELEASE already committed.
         self.storage.close()
 
     def run(self, stmt):

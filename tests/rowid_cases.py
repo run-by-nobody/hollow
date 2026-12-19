@@ -1,4 +1,4 @@
-"""Rowid write probe (Starling): six cases tk_535cd8fb63a5 still has open.
+"""Rowid write probe (Starling): nine cases tk_535cd8fb63a5 still has open (six, plus the three next-rowid traps Starling sent).
 
 Negative rowids, and an explicit rowid with INSERT OR IGNORE, OR REPLACE,
 ON CONFLICT(rowid) DO UPDATE and ON CONFLICT DO NOTHING. Each case runs on a
@@ -9,8 +9,8 @@ with test_), so it does not change the unit-suite count.
 Run from the project folder:
     python tests/rowid_cases.py          # Hollow in memory
     python tests/rowid_cases.py --disk   # Hollow on a file
-Prints the SQLite version, SAME/DIFF per case, and "N of 6 match".
-Exit code 0 when all 6 match, 1 otherwise.
+Prints the SQLite version, SAME/DIFF per case, and "N of M match".
+Exit code 0 when all match, 1 otherwise.
 """
 import os
 import sqlite3
@@ -45,6 +45,24 @@ CASES = [
      BASE + ["INSERT INTO r (rowid, a) VALUES (1, 'x')",
              "INSERT INTO r (rowid, a) VALUES (1, 'y') ON CONFLICT DO NOTHING",
              "SELECT rowid, a FROM r"]),
+    ("auto rowid goes back down after a delete (1,2,3, delete 3, auto)",
+     BASE + ["INSERT INTO r (rowid, a) VALUES (1, 'a')",
+             "INSERT INTO r (rowid, a) VALUES (2, 'b')",
+             "INSERT INTO r (rowid, a) VALUES (3, 'c')",
+             "DELETE FROM r WHERE rowid = 3",
+             "INSERT INTO r (a) VALUES ('d')",
+             "SELECT rowid, a FROM r ORDER BY rowid"]),
+    ("auto rowid after a negative and a positive (-5, 3, auto)",
+     BASE + ["INSERT INTO r (rowid, a) VALUES (-5, 'neg')",
+             "INSERT INTO r (rowid, a) VALUES (3, 'p')",
+             "INSERT INTO r (a) VALUES ('nx')",
+             "SELECT rowid, a FROM r ORDER BY rowid"]),
+    ("auto rowid after two negatives, one deleted (-5, -2, delete -2, auto)",
+     BASE + ["INSERT INTO r (rowid, a) VALUES (-5, 'neg')",
+             "INSERT INTO r (rowid, a) VALUES (-2, 'neg2')",
+             "DELETE FROM r WHERE rowid = -2",
+             "INSERT INTO r (a) VALUES ('nx')",
+             "SELECT rowid, a FROM r ORDER BY rowid"]),
 ]
 
 

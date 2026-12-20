@@ -33,8 +33,6 @@ def _explicit_rowid(value):
         n = int(n)
     if not isinstance(n, int) or isinstance(n, bool):
         raise HollowError('datatype mismatch')
-    if n < 0:
-        raise HollowError('negative rowids are not supported yet')
     return n
 
 
@@ -709,7 +707,7 @@ class Database:
         u_colls = {i: collation_of(cols[i].type) for i in unique}
         indexes = self._unique_indexes(table, cols)
         auto = next((i for i, c in enumerate(cols) if c.primary_key and c.type == 'INTEGER'), None)
-        known = {'keys': {i: set() for i in unique}, 'u_colls': u_colls, 'high': 0,
+        known = {'keys': {i: set() for i in unique}, 'u_colls': u_colls, 'high': None,
                  'indexes': [(e, p, cl, set()) for e, p, cl in indexes]}
         if unique or indexes or auto is not None:
             for row in rows:
@@ -720,7 +718,7 @@ class Database:
                 for i in unique:
                     if row[i] is not None:
                         known['keys'][i].add(sort_key(fold(row[i], u_colls[i])))
-                if auto is not None and isinstance(row[auto], int) and row[auto] > known['high']:
+                if auto is not None and isinstance(row[auto], int) and (known['high'] is None or row[auto] > known['high']):
                     known['high'] = row[auto]
         return known
 
@@ -817,11 +815,11 @@ class Database:
             is_auto = False
             if auto is not None:
                 if row[auto] is None:
-                    row[auto] = high + 1
+                    row[auto] = 1 if high is None else high + 1
                     is_auto = True
                 elif not isinstance(row[auto], int):
                     raise HollowError('datatype mismatch')
-                high = max(high, row[auto])
+                high = row[auto] if high is None else max(high, row[auto])
             auto_null.append(is_auto)
             new.append(tuple(row))
 
@@ -901,7 +899,7 @@ class Database:
         cur_high = known['high']
         for pos, row in enumerate(new):
             if auto is not None and auto_null and auto_null[pos]:
-                row = tuple(cur_high + 1 if i == auto else v for i, v in enumerate(row))
+                row = tuple((1 if cur_high is None else cur_high + 1) if i == auto else v for i, v in enumerate(row))
             skip = False
             for i, c in enumerate(cols):
                 if c.not_null and row[i] is None:
@@ -931,7 +929,7 @@ class Database:
             self.storage.insert(table, row)
             inserted += 1
             if auto is not None and isinstance(row[auto], int):
-                cur_high = max(cur_high, row[auto])
+                cur_high = row[auto] if cur_high is None else max(cur_high, row[auto])
             for i in known['keys']:
                 if row[i] is not None:
                     known['keys'][i].add(sort_key(fold(row[i], known['u_colls'][i])))

@@ -25,7 +25,7 @@ _SLOT = struct.Struct(">HH")      # offset, length (length 0 = dead slot)
 SLOT = _SLOT.size                 # 4
 
 # cell = kind B | rowid Q | inline payload, or (total length I | first overflow page I)
-_CELL_HEAD = struct.Struct(">BQ")
+_CELL_HEAD = struct.Struct(">Bq")          # rowids are signed, as in SQLite
 _OVERFLOW_REF = struct.Struct(">II")
 CELL_INLINE, CELL_OVERFLOW = 0, 1
 
@@ -57,14 +57,14 @@ class Heap:
         self.tree = BTree(pager, map_root)
         self.where = None
         self.pages = []                # pages seen so far; the chain is walked only by destroy
-        self._next = None              # next rowid, worked out on first need
+        self._top = None               # memory only: largest live rowid, None = recompute
         self._tail = None              # the page inserts try first
 
     def _load_all(self):
         pager = self.pager
         self.pages = []        # the chain, in order
         self.where = {}        # rowid -> (page number, slot)
-        self._next = 1
+        self._top = None
         page_no = self.first_page
         seen = set()
         while page_no:
@@ -79,8 +79,6 @@ class Heap:
                     rowid = _CELL_HEAD.unpack_from(page, off)[1]
                     self.where[rowid] = (page_no, slot)
             page_no = nxt
-        if self.where:
-            self._next = max(self.where) + 1
         self._tail = self.pages[-1]
 
     @classmethod
@@ -117,10 +115,15 @@ class Heap:
 
     @property
     def next_rowid(self):
-        if self._next is None:
-            last = self.tree.last()
-            self._next = last[0][1] + 1 if last is not None else 1
-        return self._next
+        """SQLite's rule: the largest live rowid + 1, or 1 for an empty table, negatives
+        included. Nothing is cached on disk: it is read from the rowid map at each call,
+        so a negative insert, a delete or a reopen cannot leave a stale counter behind."""
+        if self.tree is None:
+            if self._top is None and self.where:
+                self._top = max(self.where)
+            return self._top + 1 if self._top is not None else 1
+        last = self.tree.last()
+        return last[0][1] + 1 if last is not None else 1
 
     def _locations(self):
         """[(rowid, (page, slot))] of every row, in rowid order."""
@@ -285,13 +288,13 @@ class Heap:
         return sum(1 for _ in self.tree.keys())
 
     def insert(self, rowid, payload):
-        if rowid < self.next_rowid and self._where(rowid) is not None:
+        if self._where(rowid) is not None:
             raise StorageError("rowid %d already exists" % rowid)
         cell = self._make_cell(rowid, payload)
         page_no = self._page_for(len(cell) + SLOT)
         self._set_where(rowid, None, (page_no, self._place(page_no, cell)))
-        if rowid >= self.next_rowid:
-            self._next = rowid + 1
+        if self.tree is None and self._top is not None and rowid > self._top:
+            self._top = rowid
 
     def _find(self, rowid):
         loc = self._where(rowid)
@@ -308,11 +311,8 @@ class Heap:
         self._free_overflow(self._cell(page_no, slot))
         self._kill(page_no, slot)
         self._set_where(rowid, (page_no, slot), None)
-        if rowid == self.next_rowid - 1:      # like SQLite: the next rowid is max + 1
-            if self.tree is None:
-                self._next = max(self.where) + 1 if self.where else 1
-            else:
-                self._next = None
+        if self.tree is None and rowid == self._top:   # the max went: recomputed at next use
+            self._top = None
 
     def update(self, rowid, payload):
         page_no, slot = self._find(rowid)

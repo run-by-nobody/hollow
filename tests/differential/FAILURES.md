@@ -1,27 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-29 misses on 2026-12-15. Written by the harness.
-
-## 04_arithmetic.sql:132 (Hollow error)
-
-    SELECT typeof("CURRENT_DATE")
-
-- SQLite: `[('text',)]`
-- Hollow: `HollowError: no such column: CURRENT_DATE`
-
-## 04_arithmetic.sql:133 (Hollow error)
-
-    SELECT "CURRENT_DATE"
-
-- SQLite: `[('CURRENT_DATE',)]`
-- Hollow: `HollowError: no such column: CURRENT_DATE`
-
-## 04_arithmetic.sql:134 (Hollow error)
-
-    SELECT "CURRENT_DATE" = 'CURRENT_DATE'
-
-- SQLite: `[(1,)]`
-- Hollow: `HollowError: no such column: CURRENT_DATE`
+26 misses on 2026-12-21. Written by the harness.
 
 ## 20_review_transactions.sql:110 (SQLite refuses it, Hollow answers)
 

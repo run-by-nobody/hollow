@@ -19,6 +19,7 @@ from functools import cmp_to_key
 
 from . import nodes as N
 from .errors import HollowError
+from .tokenizer import DQName
 from .expr import (
     affinity_of, apply_affinity, collation_of, explicit_collation, fold, apply_numeric_affinity, compare, evaluate, is_aggregate,
     sort_key, to_number, to_text, truthy,
@@ -197,6 +198,8 @@ class RowEnv:
                     return evaluate(expr, self)
                 finally:
                     self._busy = None
+        if table is None and isinstance(name, DQName):
+            return str(name)        # "CURRENT_DATE" with no such column: a text literal, as in SQLite
         raise HollowError("no such column: %s" % (name if table is None else table + "." + name))
 
     def affinity(self, table, name):

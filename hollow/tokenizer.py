@@ -3,6 +3,10 @@ from collections import namedtuple
 
 from .errors import HollowError
 
+
+class DQName(str):
+    """A name in double quotes. If no column has it, SQLite reads it as a text literal."""
+
 Token = namedtuple('Token', 'kind value pos')
 
 KEYWORDS = set("""
@@ -125,7 +129,8 @@ def tokenize(sql):
             j = sql.find(close, i + 1)
             if j < 0:
                 raise HollowError('unterminated identifier')
-            out.append(Token('IDENT', sql[i + 1:j], i))
+            name = sql[i + 1:j]
+            out.append(Token('IDENT', DQName(name) if c == '"' else name, i))
             i = j + 1
         elif c.isdigit() or (c == '.' and i + 1 < n and sql[i + 1].isdigit()):
             i = _number(sql, i, n, out)

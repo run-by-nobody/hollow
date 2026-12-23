@@ -666,6 +666,7 @@ class HeapStorage:
     # -- rows -----------------------------------------------------------
     def insert(self, table, row, rowid=None):
         heap = self._heap(table)
+        self.pager.relieve()
         if rowid is None:
             rowid = heap.next_rowid
         elif rowid in heap:
@@ -689,6 +690,7 @@ class HeapStorage:
 
     def update(self, table, rowid, row):
         heap = self._heap(table)
+        self.pager.relieve()
         indexes = self._table_indexes(table)
         old = decode_row(heap.read(rowid)) if indexes else None
         heap.update(rowid, encode_row(row))
@@ -700,6 +702,7 @@ class HeapStorage:
 
     def delete(self, table, rowid):
         heap = self._heap(table)
+        self.pager.relieve()
         indexes = self._table_indexes(table)
         old = decode_row(heap.read(rowid)) if indexes else None
         heap.delete(rowid)

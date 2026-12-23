@@ -124,7 +124,9 @@ class CutDuringOutsideCorpus(unittest.TestCase):
                 total = disk.fsyncs if 'fsync' in cut else disk.writes
             self.assertIsNone(where)
             kind, end = hollow_state(clean)
-            self.assertEqual((kind, end), ('ok', states[-1]), '%s: the clean run on a file must end like SQLite' % fn)
+            # A clean close on a file rolls back an open BEGIN (SQLite does too), so the expected
+            # end is durable[-1], not states[-1] (which still shows that transaction's rows).
+            self.assertEqual((kind, end), ('ok', durable[-1]), '%s: the clean run on a file must end like SQLite' % fn)
             tally = {'before': 0, 'after': 0, 'mix': 0, 'broken': 0}
             bad = []
             for k in range(1, total + 1):

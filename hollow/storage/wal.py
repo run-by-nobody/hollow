@@ -18,7 +18,6 @@ The file, "<database>-wal". All integers big endian.
 
 What is promised
     append(pages, page_count) returns only after the frames are written AND fsynced.
-    spill(pages) writes frames of a commit that is not finished; unspill() takes them back.
     recover() returns the page images of every commit whose last frame is whole,
     in order, the latest image of each page winning; it stops at the first frame
     that is short, has a wrong crc, or follows a wrong crc. A commit cut in the
@@ -62,7 +61,6 @@ class Wal:
         self._file = open(path, "r+b" if os.path.exists(path) else "w+b")
         self._ready = False        # is there a whole header we can append after?
         self.frame_count = 0       # frames since the last reset (for checkpoint threshold)
-        self._mark = None          # (end, crc, frame_count) where the open commit began, after a spill
 
     # -- reading ----------------------------------------------------------
     def recover(self):
@@ -127,45 +125,11 @@ class Wal:
         self.frame_count = 0
 
     def append(self, pages, page_count):
-        """One commit. pages: {page number: page image}. Durable when this returns.
-        Frames spilled since the last commit are part of it."""
+        """One commit. pages: {page number: page image}. Durable when this returns."""
         if not pages:
             return
         if page_count < 1:
             raise StorageError("a commit needs the page count of the database")
-        self._frames(pages, page_count)
-        os.fsync(self._file.fileno())
-        self._mark = None
-
-    def spill(self, pages):
-        """Pages of a commit that is still open: ordinary frames, no fsync.
-
-        They count only once append() closes the commit: recover() drops frames that
-        no commit frame follows. Returns {page number: offset of its image}."""
-        if self._mark is None:
-            if not self._ready:
-                self.recover()
-                if not self._ready:
-                    self._start()
-            self._mark = (self._end, self._crc, self.frame_count)
-        start = self._end
-        self._frames(pages, 0)
-        step = _FRAME.size + self.page_size
-        return {n: start + step * i + _FRAME.size for i, n in enumerate(sorted(pages))}
-
-    def unspill(self):
-        """Give up the open commit: the next frame goes where its first one went."""
-        if self._mark is not None:
-            self._end, self._crc, self.frame_count = self._mark
-            self._mark = None
-
-    def image(self, offset):
-        """One spilled page image, by the offset spill() gave."""
-        self._file.seek(offset)
-        return self._file.read(self.page_size)
-
-    def _frames(self, pages, page_count):
-        """Write frames after the last one; the last carries page_count (0: no commit yet)."""
         if not self._ready:
             self.recover()
             if not self._ready:
@@ -187,6 +151,7 @@ class Wal:
             out.append(head + _CRC.pack(crc) + image)
         f.write(b"".join(out))                   # one write: frames are never interleaved
         f.flush()
+        os.fsync(f.fileno())
         self._crc = crc
         self._end = f.tell()
         self.frame_count += len(pages)

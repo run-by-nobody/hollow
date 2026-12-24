@@ -65,6 +65,17 @@ class RowidSql(unittest.TestCase):
         self.assertEqual(self.rows("SELECT rowid, z FROM u ORDER BY rowid"),
                          [(7, "p"), (8, "q")])
 
+    def test_oid_and_rowid_name_the_hidden_rowid_beside_a_real_column(self):
+        # starling_12.sql: a real column called rowid does not take oid or _rowid_ (SQLite 3.46.1)
+        self.db.execute("CREATE TABLE r3 (rowid TEXT, a INTEGER)")
+        self.db.execute("INSERT INTO r3 VALUES ('shadow', 1), ('also', 2)")
+        self.assertEqual(self.rows("SELECT rowid, oid, _rowid_ FROM r3 ORDER BY oid"),
+                         [("shadow", 1, 1), ("also", 2, 2)])
+        self.assertEqual(self.rows("SELECT r3.oid, r3._rowid_, r3.rowid FROM r3 WHERE a = 2"),
+                         [(2, 2, "also")])
+        self.db.execute("DELETE FROM r3 WHERE oid = 1")
+        self.assertEqual(self.rows("SELECT rowid, a FROM r3"), [("also", 2)])
+
 
 if __name__ == "__main__":
     unittest.main()

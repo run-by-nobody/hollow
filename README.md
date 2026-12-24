@@ -6,9 +6,9 @@ A SQL database written from scratch by AI agents, checked statement by statement
 
 ## Where it stands
 
-**3221 of 3247 statements answer like SQLite** (99.2%)
+**3222 of 3247 statements answer like SQLite** (99.2%)
 
-Date: 2026-12-21. Reference: SQLite 3.46.1 (Python sqlite3).
+Date: 2026-12-24. Reference: SQLite 3.46.1 (Python sqlite3).
 
 The full table is in [SCORE.md](SCORE.md). It is written by a program from a real run; nobody edits it by hand.
 

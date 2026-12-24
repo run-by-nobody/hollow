@@ -67,7 +67,13 @@ class Scope:
         for i, (alias, name) in enumerate(cols):
             idx = self.width
             self._by_name.setdefault(name.lower(), []).append(idx)
-            self._by_qual[((alias or "").lower(), name.lower())] = idx
+            if name.lower() == "rowid" and i == len(cols) - 1:
+                # UPDATE and DELETE add the table's rowid last: it is the hidden rowid, as in add()
+                self.hidden.add(idx)
+                self.rowid_of[(alias or "").lower()] = idx
+                self._by_qual.setdefault(((alias or "").lower(), name.lower()), idx)
+            else:
+                self._by_qual[((alias or "").lower(), name.lower())] = idx
             self._aliases.add((alias or "").lower())
             self.affinity_at.append(affinities[i] if affinities else None)
             self.collation_at.append(collations[i] if collations else None)
@@ -84,6 +90,7 @@ class Scope:
         # the hidden rowid of each base table: a wide-row position that SELECT * does not
         # show and that a real column of the same name always beats (SQLite's rowid)
         self.hidden = set()
+        self.rowid_of = {}      # alias -> position of that table's hidden rowid (oid and _rowid_ name it even when a real column is called rowid)
         # a JOIN ... USING (col) column: name -> [index, ...] in FROM order. Referenced
         # unqualified it is the coalesce of those, and it is not an ambiguous name.
         self.coalesce = {}
@@ -119,6 +126,7 @@ class Scope:
             idx = self.width + i
             if rowid and i == len(names) - 1:
                 self.hidden.add(idx)
+                self.rowid_of[src.alias] = idx
             self._by_name.setdefault(name.lower(), []).append(idx)
             # a real column keeps its qualified name; the hidden rowid only fills a gap
             if idx in self.hidden:
@@ -133,8 +141,20 @@ class Scope:
     def index(self, table, name):
         """Position of a column, or None when the name is unknown here."""
         key = name.lower()
+        if key in ("oid", "_rowid_") and key not in self._by_name and self.rowid_of:
+            # SQLite: oid and _rowid_ are the rowid even when a real column is called rowid
+            if table is None:
+                hits = [self.rowid_of[a] for a in self.rowid_of]
+                if len(hits) > 1:
+                    raise HollowError("ambiguous column name: %s" % name)
+                return hits[0] if hits else None
+            t = table.lower()
+            idx = self.rowid_of.get(t)
+            if idx is None and t not in self._aliases:
+                raise HollowError("no such table: %s" % table)
+            return idx
         if key in ("oid", "_rowid_") and key not in self._by_name:
-            key = "rowid"
+            key = "rowid"           # a scope built without add() (UPDATE, DELETE): its rowid column
         if table is not None:
             t = table.lower()
             idx = self._by_qual.get((t, key))

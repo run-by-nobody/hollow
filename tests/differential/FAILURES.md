@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-26 misses on 2026-12-21. Written by the harness.
+25 misses on 2026-12-24. Written by the harness.
 
 ## 20_review_transactions.sql:110 (SQLite refuses it, Hollow answers)
 
@@ -148,13 +148,6 @@
 
 - SQLite: `[(5, 'p'), (11, 'q')]`
 - Hollow: `[(5, 'p'), (9, 'q')]`
-
-## starling_12.sql:27 (different rows)
-
-    SELECT rowid, oid, _rowid_ FROM r3 ORDER BY oid
-
-- SQLite: `[('shadow', 1, 1), ('also', 2, 2)]`
-- Hollow: `[('also', 'also', 'also'), ('shadow', 'shadow', 'shadow')]`
 
 ## starling_12.sql:32 (Hollow error)
 

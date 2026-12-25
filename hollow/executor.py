@@ -824,14 +824,12 @@ class Database:
             new.append(tuple(row))
 
         given = any(r is not None for r in rids)
-        if given and (getattr(stmt, 'upsert', None) is not None or conflict in ('IGNORE', 'REPLACE')):
-            raise HollowError('an explicit rowid is not supported with OR IGNORE, OR REPLACE or UPSERT yet')
         if getattr(stmt, 'upsert', None) is not None:
-            return self._insert_upsert(stmt, table, cols, new)
+            return self._insert_upsert(stmt, table, cols, new, rids)
         if conflict == 'IGNORE':
-            return self._insert_or_ignore(stmt, table, cols, new, known, high, auto, auto_null)
+            return self._insert_or_ignore(stmt, table, cols, new, known, high, auto, auto_null, rids)
         if conflict == 'REPLACE':
-            return self._insert_or_replace(stmt, table, cols, new, known, high, auto)
+            return self._insert_or_replace(stmt, table, cols, new, known, high, auto, rids)
 
         # Only the new rows are checked: the rows already there passed, and
         # their keys are in known['keys']. Same order of errors as _check.
@@ -889,7 +887,7 @@ class Database:
         known['high'] = high
         return Result(rowcount=len(new))
 
-    def _insert_or_ignore(self, stmt, table, cols, new, known, high, auto=None, auto_null=None):
+    def _insert_or_ignore(self, stmt, table, cols, new, known, high, auto, auto_null, rids):
         """INSERT OR IGNORE: skip any row that would violate a constraint. A skipped row
         consumes no rowid, so an auto-assigned id is only fixed when the row survives
         (SQLite gives the next row max(rowid)+1, not a value burned by the skipped one)."""
@@ -898,6 +896,7 @@ class Database:
         inserted = 0
         cur_high = known['high']
         for pos, row in enumerate(new):
+            given_rid = rids[pos]
             if auto is not None and auto_null and auto_null[pos]:
                 row = tuple((1 if cur_high is None else cur_high + 1) if i == auto else v for i, v in enumerate(row))
             skip = False
@@ -926,7 +925,9 @@ class Database:
                     break
             if skip:
                 continue
-            self.storage.insert(table, row)
+            if given_rid is not None and self.storage.has_rowid(table, given_rid):
+                continue                      # OR IGNORE: a taken rowid is a conflict, the row is skipped
+            self.storage.insert(table, row, given_rid)
             inserted += 1
             if auto is not None and isinstance(row[auto], int):
                 cur_high = row[auto] if cur_high is None else max(cur_high, row[auto])
@@ -940,10 +941,11 @@ class Database:
         known['high'] = cur_high
         return Result(rowcount=inserted)
 
-    def _insert_or_replace(self, stmt, table, cols, new, known, high, auto):
-        """INSERT OR REPLACE: on a PK/UNIQUE collision, delete the old row first."""
+    def _insert_or_replace(self, stmt, table, cols, new, known, high, auto, rids):
+        """INSERT OR REPLACE: on a PK/UNIQUE collision, or a taken explicit rowid, delete the old row first."""
         inserted = 0
-        for row in new:
+        for pos, row in enumerate(new):
+            given_rid = rids[pos]
             # NOT NULL under REPLACE: if the column has a default, the NULL becomes that default;
             # otherwise it raises (SQLite's rule for the REPLACE conflict action).
             row = list(row)
@@ -974,9 +976,11 @@ class Database:
                             break
                 if conflict:
                     to_delete.append(rowid)
+            if given_rid is not None and given_rid not in to_delete and self.storage.has_rowid(table, given_rid):
+                to_delete.append(given_rid)   # the row that owns the explicit rowid is replaced too
             for rid in to_delete:
                 self.storage.delete(table, rid)
-            self.storage.insert(table, row)
+            self.storage.insert(table, row, given_rid)
             inserted += 1
         self._keys.pop(table, None)
         return Result(rowcount=inserted)
@@ -996,7 +1000,7 @@ class Database:
         scope.db = self
         return scope
 
-    def _upsert_hit(self, table, cols, content, row, target):
+    def _upsert_hit(self, table, cols, content, row, target, given_rid=None):
         """Index into content of the first row that conflicts with row on the conflict target
         (or, when target is None, on any PK/UNIQUE constraint), or None. A conflict target
         names the columns of a UNIQUE column, PRIMARY KEY, or standalone UNIQUE INDEX; the
@@ -1010,7 +1014,10 @@ class Database:
         for _entry, positions, colls in self._unique_indexes(table.lower(), cols):
             groups.append(({cols[p].name.lower() for p in positions}, positions, colls))
         tset = None if not target else {n.lower() for n in target}
-        for idx, (_rid, existing) in enumerate(content):
+        rowid_target = tset is None or tset <= set(ROWID_NAMES)
+        for idx, (crid, existing) in enumerate(content):
+            if given_rid is not None and rowid_target and crid == given_rid:
+                return idx                    # the explicit rowid is taken: a conflict on the rowid
             for names, positions, colls in groups:
                 if tset is not None and names != tset:
                     continue
@@ -1020,7 +1027,7 @@ class Database:
                     return idx
         return None
 
-    def _insert_upsert(self, stmt, table, cols, new):
+    def _insert_upsert(self, stmt, table, cols, new, rids):
         """INSERT ... ON CONFLICT ...: a row with no conflict is inserted; a conflict either does
         nothing or updates the existing row from the proposed one (excluded.*)."""
         up = stmt.upsert
@@ -1028,11 +1035,12 @@ class Database:
         scope = self._upsert_scope(table, cols)
         content = list(self.storage.scan(table))        # [(rowid, row)], updated as we go
         ops, count = [], 0
-        for row in new:
-            idx = self._upsert_hit(table, cols, content, row, up.target)
+        for pos, row in enumerate(new):
+            given_rid = rids[pos]
+            idx = self._upsert_hit(table, cols, content, row, up.target, given_rid)
             if idx is None:                              # no conflict: a plain insert
-                ops.append(('insert', None, row))
-                content.append((None, row))
+                ops.append(('insert', given_rid, row))
+                content.append((given_rid, row))
                 count += 1
                 continue
             if up.action == 'NOTHING':
@@ -1055,7 +1063,7 @@ class Database:
         self._keys.pop(table, None)
         for kind, rid, row in ops:
             if kind == 'insert':
-                self.storage.insert(table, row)
+                self.storage.insert(table, row, rid)
             else:
                 self.storage.update(table, rid, row)
         return Result(rowcount=count)

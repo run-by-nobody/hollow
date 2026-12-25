@@ -2,7 +2,7 @@
 
 **3222 of 3247 statements answer like SQLite** (99.2%)
 
-Date: 2026-12-24. Reference: SQLite 3.46.1 (Python sqlite3).
+Date: 2026-12-25. Reference: SQLite 3.46.1 (Python sqlite3).
 Written by `python tests/scoreboard.py`. Nobody edits this file by hand.
 
 | Feature | Like SQLite | Of | % |

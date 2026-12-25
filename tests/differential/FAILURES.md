@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-25 misses on 2026-12-24. Written by the harness.
+25 misses on 2026-12-25. Written by the harness.
 
 ## 20_review_transactions.sql:110 (SQLite refuses it, Hollow answers)
 

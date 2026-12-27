@@ -1,6 +1,6 @@
 # Every statement where Hollow does not answer like SQLite
 
-25 misses on 2026-12-25. Written by the harness.
+23 misses on 2026-12-27. Written by the harness.
 
 ## 20_review_transactions.sql:110 (SQLite refuses it, Hollow answers)
 
@@ -72,13 +72,6 @@
 - SQLite: `[('APPLE',), ('x',)]`
 - Hollow: `[('APPLE',), ('Apple',), ('x',)]`
 
-## starling_09.sql:10 (Hollow error)
-
-    SELECT (WITH t AS (SELECT max(v) AS m FROM s) SELECT m FROM t)
-
-- SQLite: `[(30,)]`
-- Hollow: `HollowError: near "WITH": syntax error`
-
 ## starling_09.sql:16 (Hollow error)
 
     WITH RECURSIVE r(n) AS (SELECT 10 UNION ALL SELECT n - 3 FROM r WHERE n > 0 ORDER BY 1 LIMIT 3) SELECT n FROM r
@@ -99,13 +92,6 @@
 
 - SQLite: `[('ann,bob,cat,dan,fay,eve',)]`
 - Hollow: `HollowError: WITH RECURSIVE with ORDER BY on the body is not supported`
-
-## starling_10.sql:26 (Hollow error)
-
-    SELECT name FROM emp WHERE id IN (WITH RECURSIVE d(x) AS (SELECT 2 UNION SELECT emp.id FROM emp JOIN d ON emp.boss = x) SELECT x FROM d) ORDER BY id
-
-- SQLite: `[('bob',), ('dan',), ('eve',)]`
-- Hollow: `HollowError: near "WITH": syntax error`
 
 ## starling_12.sql:15 (Hollow error)
 

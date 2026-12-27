@@ -595,6 +595,8 @@ class Parser:
         self.expect_op('(')
         if self.kw('SELECT'):                   # x IN (SELECT ...): items is the Select
             items = self.select()
+        elif self.kw('WITH'):                   # x IN (WITH ... SELECT ...): items is the With
+            items = self.with_statement()
         else:
             items = [] if self.at_op(')') else self.expr_list()
         self.expect_op(')')
@@ -772,6 +774,8 @@ class Parser:
         if self.op('('):
             if self.kw('SELECT'):
                 e = N.Subquery(self.select())
+            elif self.kw('WITH'):           # (WITH ... SELECT ...) used as a value
+                e = N.Subquery(self.with_statement())
             else:
                 e = self.expr()
             self.expect_op(')')

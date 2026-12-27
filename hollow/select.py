@@ -249,7 +249,11 @@ class RowEnv:
         if hit is not None:
             return hit
         before = scope.touched
-        result = run_select(scope.db, select, self)
+        if type(select).__name__ == "With":   # a WITH query as a subquery: the executor runs it
+            result = scope.db._with(select)
+            scope.touched += 1                # its CTEs do not see the outer row: never cache a miss
+        else:
+            result = run_select(scope.db, select, self)
         # x IN (SELECT y ...) compares with the affinity of y; for a compound, SQLite
         # reads it from the last SELECT (its Select struct points at the rightmost arm)
         scope.subaff[id(select)] = (getattr(result, "in_affinities", None) or result.affinities or [None])[0]
